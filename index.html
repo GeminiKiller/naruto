@@ -3,163 +3,449 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>naruto</title>
-  
+  <title>Naruto Jutsu — Trainable 12 Hand Seals (MediaPipe + KNN)</title>
+
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <!-- TensorFlow.js + KNN classifier (landmark-based training) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/knn-classifier@1.2.6/dist/knn-classifier.min.js" crossorigin="anonymous"></script>
 
   <style>
-    body { margin: 0; overflow: hidden; background-color: black; }
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; background:#000; font-family: 'Trebuchet MS', sans-serif; }
+
     #v_src, #out {
-      position: absolute; top: 0; left: 0;
-      width: 100vw; height: 100vh;
+      position: absolute; top:0; left:0; width:100vw; height:100vh;
       object-fit: cover; transform: scaleX(-1);
     }
-    #out { z-index: 2; pointer-events: none; }
+    #out { z-index:2; pointer-events:none; }
     .darkness {
-      position: absolute; top: 0; left: 0;
-      width: 100vw; height: 100vh;
-      background: rgba(10, 5, 0, 0.3);
-      mix-blend-mode: multiply; pointer-events: none; z-index: 5;
+      position:absolute; top:0; left:0; width:100vw; height:100vh;
+      background: rgba(8,6,14,.28); mix-blend-mode:multiply; pointer-events:none; z-index:1;
     }
     .fx {
-      position: absolute; height: auto; top: 0; left: 0;
-      transform: translate(-50%, -50%);
-      pointer-events: none; display: none;
-      mix-blend-mode: screen; z-index: 20;
+      position:absolute; height:auto; top:0; left:0; transform: translate(-50%,-50%);
+      pointer-events:none; display:none; mix-blend-mode:screen; z-index:3; width:1500px;
     }
-    #n { width: 1600px; }
-    #s { width: 2400px; }
+
+    /* HUD */
+    #hud { position:absolute; z-index:30; left:18px; top:14px; color:#e9f6ff;
+      pointer-events:none; user-select:none; text-shadow:0 0 8px rgba(0,180,255,.6),0 2px 3px #000; }
+    #title { font-size:22px; font-weight:800; letter-spacing:2px; }
+    #title span { color:#ff7a18; }
+    #pred { margin-top:8px; font-size:15px; }
+    #pred b { color:#5fd0ff; font-size:20px; }
+    #predBarWrap { width:220px; height:7px; margin-top:5px; background:rgba(255,255,255,.12);
+      border-radius:6px; overflow:hidden; }
+    #predBar { height:100%; width:0%; background:linear-gradient(90deg,#16f0ff,#ff7a18); transition:width .1s; }
+
+    #jutsu { position:absolute; z-index:30; left:50%; top:13%;
+      transform:translateX(-50%) scale(.7); font-size:50px; font-weight:900; letter-spacing:4px;
+      color:#fff; opacity:0; pointer-events:none; text-transform:uppercase; white-space:nowrap;
+      transition:opacity .25s, transform .25s; text-shadow:0 0 18px currentColor,0 4px 8px #000; }
+    #jutsu.show { opacity:1; transform:translateX(-50%) scale(1); }
+
+    /* Training panel */
+    #panel {
+      position:absolute; z-index:31; right:14px; top:14px; width:260px;
+      background:rgba(10,14,22,.82); border:1px solid rgba(95,208,255,.3); border-radius:12px;
+      color:#dfeefc; padding:12px; font-size:12.5px; backdrop-filter: blur(4px);
+      box-shadow:0 6px 24px rgba(0,0,0,.5);
+    }
+    #panel h3 { margin:0 0 4px; font-size:13px; letter-spacing:1px; color:#7fe3ff; }
+    #panel .sub { opacity:.7; margin-bottom:8px; line-height:1.4; }
+    #seals { display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:9px; }
+    .seal { display:flex; justify-content:space-between; align-items:center; cursor:pointer;
+      padding:5px 7px; border-radius:7px; background:rgba(255,255,255,.05);
+      border:1px solid transparent; transition:.12s; }
+    .seal:hover { background:rgba(255,255,255,.1); }
+    .seal.active { border-color:#16f0ff; background:rgba(22,240,255,.16); }
+    .seal .c { opacity:.65; font-variant-numeric:tabular-nums; }
+    .row { display:flex; gap:6px; margin-bottom:6px; }
+    button { flex:1; cursor:pointer; border:none; border-radius:7px; padding:7px 6px;
+      font-size:12px; font-weight:700; color:#04121d; background:#5fd0ff; transition:.12s; }
+    button:hover { filter:brightness(1.1); }
+    button.alt { background:#2b3a4d; color:#cfe9ff; }
+    button.warn { background:#ff7a55; }
+    button.cap { background:#ffd34d; }
+    button.cap.on { background:#ff4d4d; color:#fff; }
+    button.rec.on { background:#16f0ff; }
+    #status { margin-top:6px; opacity:.8; min-height:15px; }
+    #toggleP { position:absolute; right:14px; top:14px; z-index:32; width:auto; flex:none;
+      background:rgba(10,14,22,.82); color:#7fe3ff; border:1px solid rgba(95,208,255,.3); display:none; }
   </style>
 </head>
 <body>
-
   <video id="v_src" autoplay playsinline></video>
   <canvas id="out"></canvas>
   <div class="darkness"></div>
+  <video id="cloneVid" class="fx" src="assets/naruto.mp4" muted autoplay loop playsinline></video>
 
-  <video id="n" class="fx" src="assets/naruto.mp4" muted autoplay loop playsinline></video>
-  <video id="s" class="fx" src="assets/sasuke.mp4" muted autoplay loop playsinline></video>
+  <div id="hud">
+    <div id="title">NARUTO <span>JUTSU</span> · 12 SEALS</div>
+    <div id="pred">Seal: <b id="predName">—</b>
+      <div id="predBarWrap"><div id="predBar"></div></div>
+    </div>
+  </div>
+
+  <div id="jutsu"></div>
+  <button id="toggleP">☰ Training</button>
+
+  <div id="panel">
+    <h3>SEAL TRAINER</h3>
+    <div class="sub">Pick a seal → hold <b>Capture</b> while making it. Aim for 40–80 samples each, vary angle/distance. Then turn on <b>Recognize</b>.</div>
+    <div id="seals"></div>
+    <div class="row">
+      <button id="capBtn" class="cap">● Capture (Space)</button>
+    </div>
+    <div class="row">
+      <button id="recBtn" class="rec">▶ Recognize (R)</button>
+      <button id="clrBtn" class="warn alt">Clear seal</button>
+    </div>
+    <div class="row">
+      <button id="saveBtn" class="alt">Save</button>
+      <button id="loadBtn" class="alt">Load</button>
+      <button id="expBtn" class="alt">Export</button>
+      <button id="impBtn" class="alt">Import</button>
+    </div>
+    <div class="row">
+      <button id="hideBtn" class="alt">Hide panel (H)</button>
+    </div>
+    <div id="status">Loading model…</div>
+    <input id="fileIn" type="file" accept="application/json" style="display:none">
+  </div>
 
   <script>
+    /* ============================ SETUP ============================ */
+    const SEALS = ['Rat','Ox','Tiger','Hare','Dragon','Snake',
+                   'Horse','Ram','Monkey','Bird','Dog','Boar'];
+
+    // Which jutsu effect each recognized seal triggers.
+    const EFFECT = {
+      Tiger:'fire', Dragon:'fire', Snake:'fire',
+      Ram:'clone',  Bird:'clone',
+      // everything else -> a coloured chakra burst
+    };
+    const SEAL_HUE = { Rat:200,Ox:140,Tiger:20,Hare:300,Dragon:10,Snake:120,
+                       Horse:40,Ram:190,Monkey:280,Bird:170,Dog:50,Boar:330 };
+
     const vElement = document.getElementById('v_src');
     const cElement = document.getElementById('out');
     const ctx = cElement.getContext('2d');
-    const n = document.getElementById('n');
-    const s = document.getElementById('s');
+    const cloneVid = document.getElementById('cloneVid');
 
-    let pwr = [0, 0]; 
-    let wasOpen = [false, false];
+    const predName = document.getElementById('predName');
+    const predBar  = document.getElementById('predBar');
+    const jutsuEl  = document.getElementById('jutsu');
+    const statusEl = document.getElementById('status');
+    const panel    = document.getElementById('panel');
+    const toggleP  = document.getElementById('toggleP');
 
-    function checkOpen(pts) {
-        let count = 0;
-        const wrist = pts[0];
-        const tips = [8, 12, 16, 20];
-        const pips = [6, 10, 14, 18];
-        for (let i = 0; i < tips.length; i++) {
-            const tip = pts[tips[i]];
-            const pip = pts[pips[i]];
-            if (Math.hypot(tip.x - wrist.x, tip.y - wrist.y) > Math.hypot(pip.x - wrist.x, pip.y - wrist.y)) count++;
-        }
-        return count >= 3;
+    let HANDS = [];          // [{pts,label}]
+    let classifier = null;
+    const counts = {};       // label -> sample count
+    let selectedSeal = SEALS[0];
+    let capturing = false;
+    let recognizing = false;
+
+    // Effects state
+    let activeEffect = null; // {type, hue, until}
+    let lastEffectSeal = null;
+    const predBuffer = [];   // smoothing window of recent predictions
+
+    // Particle pools
+    let fire = [], smoke = [], sparks = [];
+
+    /* ===================== FEATURE EXTRACTION ===================== */
+    // Per hand: translate to wrist, scale by wrist→middle-MCP, keep x,y,z = 63 dims.
+    // Two hands packed by handedness (Left slot, Right slot) + 2 presence flags = 128.
+    function normalizeHand(pts) {
+      const w = pts[0], m = pts[9];
+      const scale = Math.hypot(m.x - w.x, m.y - w.y) || 1e-6;
+      const out = [];
+      for (const p of pts) {
+        out.push((p.x - w.x) / scale, (p.y - w.y) / scale, (p.z || 0) / scale);
+      }
+      return out;
+    }
+    function featureVector() {
+      if (!HANDS.length) return null;
+      let left = new Array(63).fill(0), right = new Array(63).fill(0);
+      let pL = 0, pR = 0;
+      for (const h of HANDS) {
+        if (h.label === 'Left') { left = normalizeHand(h.pts); pL = 1; }
+        else { right = normalizeHand(h.pts); pR = 1; }
+      }
+      return left.concat(right, [pL, pR]); // length 128
     }
 
-    function onResults(res) {
-        cElement.width = vElement.videoWidth;
-        cElement.height = vElement.videoHeight;
-        ctx.save();
-        ctx.clearRect(0, 0, cElement.width, cElement.height);
+    /* ===================== MEDIAPIPE RESULTS ===================== */
+    async function onResults(res) {
+      HANDS = [];
+      if (res.multiHandLandmarks && res.multiHandedness) {
+        res.multiHandLandmarks.forEach((pts, i) => {
+          HANDS.push({ pts, label: res.multiHandedness[i].label });
+        });
+      }
+      const vec = featureVector();
 
-        let fL = false;
-        let fR = false;
+      // ---- Capture training samples ----
+      if (capturing && vec && classifier) {
+        const t = tf.tensor(vec);
+        classifier.addExample(t, selectedSeal);
+        t.dispose();
+        counts[selectedSeal] = (counts[selectedSeal] || 0) + 1;
+        renderSeals();
+      }
 
-        n.style.display = 'none';
-        s.style.display = 'none';
-
-        if (res.multiHandLandmarks && res.multiHandedness) {
-            res.multiHandLandmarks.forEach((pts, i) => {
-                const label = res.multiHandedness[i].label;
-                const isR = label === 'Right';
-                const idx = isR ? 1 : 0;
-
-                // --- BRIGHT BLUE SKELETON ---
-                ctx.save();
-                ctx.shadowBlur = 10;
-                ctx.shadowColor = '#00fbff';
-                drawConnectors(ctx, pts, HAND_CONNECTIONS, {color: '#00d4ff', lineWidth: 3});
-                drawLandmarks(ctx, pts, {color: '#ffffff', lineWidth: 1, radius: 2});
-                ctx.restore();
-
-                const open = checkOpen(pts);
-                pwr[idx] += open ? 0.05 : -0.15;
-                pwr[idx] = Math.max(0, Math.min(1, pwr[idx]));
-
-                if (open && !wasOpen[idx]) {
-                    const vid = isR ? s : n;
-                    vid.currentTime = 0;
-                    vid.play();
-                }
-                wasOpen[idx] = open;
-
-                const wrist = pts[0];
-                const knk = pts[9];
-
-                if (pwr[idx] > 0.01) {
-                    if (isR) { 
-                        fR = true;
-                        const tx = (wrist.x + knk.x) / 2;
-                        const ty = (wrist.y + knk.y) / 2;
-                        s.style.left = `${(1 - tx) * window.innerWidth}px`;
-                        s.style.top = `${ty * window.innerHeight}px`;
-                        s.style.display = 'block';
-                        s.style.opacity = pwr[idx]; 
-                    } else { 
-                        fL = true;
-                        const dx = knk.x - wrist.x;
-                        const dy = knk.y - wrist.y;
-                        const tx = knk.x + (dx * 0.8);
-                        const ty = knk.y + (dy * 0.8);
-                        n.style.left = `${(1 - tx) * window.innerWidth}px`;
-                        n.style.top = `${(ty * window.innerHeight) - 120}px`;
-                        n.style.display = 'block';
-                        n.style.opacity = pwr[idx]; 
-                    }
-                }
-            });
-        }
-
-        if (!fL) {
-            pwr[0] = Math.max(0, pwr[0] - 0.15);
-            if (pwr[0] > 0.01) { n.style.display = 'block'; n.style.opacity = pwr[0]; }
-            wasOpen[0] = false;
-        }
-        if (!fR) {
-            pwr[1] = Math.max(0, pwr[1] - 0.15);
-            if (pwr[1] > 0.01) { s.style.display = 'block'; s.style.opacity = pwr[1]; }
-            wasOpen[1] = false;
-        }
-        ctx.restore();
+      // ---- Recognize ----
+      if (recognizing && !capturing && vec && classifier && classifier.getNumClasses() > 0) {
+        const total = Object.values(counts).reduce((a, b) => a + b, 0);
+        const k = Math.max(1, Math.min(5, total));
+        const t = tf.tensor(vec);
+        try {
+          const r = await classifier.predictClass(t, k);
+          handlePrediction(r.label, r.confidences[r.label]);
+        } catch (e) { /* not enough data yet */ }
+        t.dispose();
+      } else if (!recognizing) {
+        setPred('—', 0);
+      }
     }
 
-    const h = new Hands({
-        locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+    function handlePrediction(label, conf) {
+      predBuffer.push(label);
+      if (predBuffer.length > 6) predBuffer.shift();
+      // Require the same label in a majority of recent frames + decent confidence.
+      const same = predBuffer.filter(l => l === label).length;
+      setPred(label, conf);
+      if (same >= 4 && conf >= 0.55) fireSeal(label);
+    }
+
+    function setPred(name, conf) {
+      predName.textContent = name;
+      predName.style.color = name === '—' ? '#5fd0ff'
+        : `hsl(${SEAL_HUE[name] || 190} 90% 65%)`;
+      predBar.style.width = Math.round(conf * 100) + '%';
+    }
+
+    /* ===================== EFFECT TRIGGERS ===================== */
+    function fireSeal(seal) {
+      const type = EFFECT[seal] || 'chakra';
+      const hue = SEAL_HUE[seal] || 190;
+      // Re-trigger only when the seal changes (avoids spamming every frame).
+      if (lastEffectSeal === seal && activeEffect && performance.now() < activeEffect.until) {
+        activeEffect.until = performance.now() + 700; // sustain while held
+        return;
+      }
+      lastEffectSeal = seal;
+      activeEffect = { type, hue, until: performance.now() + 700 };
+      announce(seal + (type === 'fire' ? ' — Fire Style' : type === 'clone' ? ' — Shadow Clone' : ' Seal'),
+               `hsl(${hue} 90% 65%)`);
+      if (type === 'clone') burstSmoke();
+      if (type === 'chakra') { const c = handPoint(); if (c) burstChakra(c.x, c.y, hue); }
+    }
+
+    function announce(text, color) {
+      jutsuEl.textContent = text; jutsuEl.style.color = color;
+      jutsuEl.classList.add('show');
+      clearTimeout(announce._t);
+      announce._t = setTimeout(() => jutsuEl.classList.remove('show'), 1100);
+    }
+
+    // Average hand centre in canvas pixels
+    function handPoint() {
+      if (!HANDS.length) return null;
+      let x = 0, y = 0;
+      HANDS.forEach(h => { x += h.pts[9].x; y += h.pts[9].y; });
+      return { x: (x / HANDS.length) * cElement.width,
+               y: (y / HANDS.length) * cElement.height };
+    }
+
+    /* ===================== PARTICLES ===================== */
+    function spawnFire(x, y, power) {
+      for (let i = 0; i < 6 + power * 4; i++) fire.push({
+        x: x + (Math.random()-.5)*40, y: y + (Math.random()-.5)*20,
+        vx:(Math.random()-.5)*2.2, vy:-(2+Math.random()*3.5),
+        life:1, decay:.012+Math.random()*.02, size:14+Math.random()*26,
+        hue:18+Math.random()*38 });
+      if (Math.random()<.5) sparks.push({ x,y, vx:(Math.random()-.5)*6, vy:-(3+Math.random()*4),
+        life:1, decay:.03, size:1.5+Math.random()*2, hue:45 });
+    }
+    function burstChakra(x, y, hue) {
+      for (let i = 0; i < 30; i++) { const a = Math.random()*Math.PI*2, sp = 3+Math.random()*6;
+        sparks.push({ x, y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, life:1, decay:.025,
+          size:2+Math.random()*2.5, hue }); }
+    }
+    function burstSmoke(cx, cy) {
+      const px = cx ?? (handPoint()?.x ?? cElement.width/2);
+      const py = cy ?? (handPoint()?.y ?? cElement.height/2);
+      for (let i = 0; i < 26; i++) { const a = Math.random()*Math.PI*2, sp = Math.random()*6;
+        smoke.push({ x:px, y:py, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp-1, life:1,
+          decay:.015+Math.random()*.02, size:20+Math.random()*45 }); }
+    }
+    function updateFire() {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let i = fire.length-1; i>=0; i--) { const p = fire[i];
+        p.x+=p.vx; p.y+=p.vy; p.vy-=.06; p.vx*=.98; p.life-=p.decay;
+        if (p.life<=0){ fire.splice(i,1); continue; }
+        const r = p.size*(.4+p.life*.6);
+        const g = ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,r);
+        const l = Math.round(40+p.life*35);
+        g.addColorStop(0,`hsla(${p.hue},100%,${l+25}%,${p.life})`);
+        g.addColorStop(.5,`hsla(${p.hue-10},100%,${l}%,${p.life*.6})`);
+        g.addColorStop(1,`hsla(${p.hue-18},100%,30%,0)`);
+        ctx.fillStyle=g; ctx.beginPath(); ctx.arc(p.x,p.y,r,0,7); ctx.fill(); }
+      for (let i = sparks.length-1; i>=0; i--) { const p = sparks[i];
+        p.x+=p.vx; p.y+=p.vy; p.vy+=.10; p.life-=p.decay;
+        if (p.life<=0){ sparks.splice(i,1); continue; }
+        ctx.fillStyle=`hsla(${p.hue},100%,72%,${p.life})`;
+        ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,7); ctx.fill(); }
+      ctx.restore();
+    }
+    function updateSmoke() {
+      for (let i = smoke.length-1; i>=0; i--) { const p = smoke[i];
+        p.x+=p.vx; p.y+=p.vy; p.vx*=.95; p.vy*=.95; p.life-=p.decay; p.size+=1.2;
+        if (p.life<=0){ smoke.splice(i,1); continue; }
+        const g = ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,p.size);
+        g.addColorStop(0,`rgba(235,240,255,${p.life*.5})`);
+        g.addColorStop(1,'rgba(180,190,210,0)');
+        ctx.fillStyle=g; ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,7); ctx.fill(); }
+    }
+
+    /* ===================== SKELETON / CLONES ===================== */
+    function drawSkeleton(pts, color, glow, alpha) {
+      ctx.save(); ctx.globalAlpha = alpha; ctx.shadowBlur = glow; ctx.shadowColor = color;
+      drawConnectors(ctx, pts, HAND_CONNECTIONS, { color, lineWidth:3 });
+      drawLandmarks(ctx, pts, { color:'#fff', lineWidth:1, radius:2 });
+      ctx.restore();
+    }
+    const offsetPts = (pts,dx,dy) => pts.map(p => ({ x:p.x+dx, y:p.y+dy, z:p.z }));
+    function drawClones(pts, t) {
+      [[-1,1],[1,1],[0,-1]].forEach((o,k) => {
+        const wob = Math.sin(t*3+k)*.015;
+        drawSkeleton(offsetPts(pts, o[0]*.12+wob, o[1]*.06+wob), '#7fe3ff', 14, .32);
+      });
+    }
+
+    /* ===================== RENDER LOOP ===================== */
+    function render() {
+      const t = performance.now()/1000;
+      if (vElement.videoWidth) { cElement.width = vElement.videoWidth; cElement.height = vElement.videoHeight; }
+      const W = cElement.width, H = cElement.height;
+      ctx.clearRect(0,0,W,H);
+
+      const eff = activeEffect && performance.now() < activeEffect.until ? activeEffect : null;
+      cloneVid.style.display = 'none';
+
+      HANDS.forEach(h => {
+        if (eff && eff.type === 'clone') drawClones(h.pts, t);
+        drawSkeleton(h.pts, '#00d4ff', 10, 1);
+      });
+
+      if (eff && eff.type === 'fire') { const c = handPoint(); if (c) spawnFire(c.x, c.y, 2); }
+      if (eff && eff.type === 'clone') {
+        const c = handPoint();
+        if (c) { if (cloneVid.paused) cloneVid.play().catch(()=>{});
+          cloneVid.style.left = `${(1 - c.x / W) * window.innerWidth}px`;
+          cloneVid.style.top  = `${(c.y / H) * window.innerHeight - 60}px`;
+          cloneVid.style.display = 'block'; cloneVid.style.opacity = .85; }
+      }
+
+      updateFire(); updateSmoke();
+      requestAnimationFrame(render);
+    }
+
+    /* ===================== TRAINING UI ===================== */
+    function renderSeals() {
+      const el = document.getElementById('seals');
+      el.innerHTML = SEALS.map(s =>
+        `<div class="seal ${s===selectedSeal?'active':''}" data-s="${s}">
+           <span>${s}</span><span class="c">${counts[s]||0}</span></div>`).join('');
+      el.querySelectorAll('.seal').forEach(d =>
+        d.onclick = () => { selectedSeal = d.dataset.s; renderSeals(); });
+    }
+    function setStatus(m){ statusEl.textContent = m; }
+
+    const capBtn=document.getElementById('capBtn'), recBtn=document.getElementById('recBtn');
+    capBtn.onclick = () => { capturing=!capturing; capBtn.classList.toggle('on',capturing);
+      capBtn.textContent = capturing?'● Capturing… (Space)':'● Capture (Space)';
+      if (capturing){ recognizing=false; recBtn.classList.remove('on'); recBtn.textContent='▶ Recognize (R)'; }
+      setStatus(capturing?`Capturing "${selectedSeal}"…`:'Paused.'); };
+    recBtn.onclick = () => { recognizing=!recognizing; recBtn.classList.toggle('on',recognizing);
+      recBtn.textContent = recognizing?'■ Stop (R)':'▶ Recognize (R)';
+      if (recognizing){ capturing=false; capBtn.classList.remove('on'); capBtn.textContent='● Capture (Space)'; }
+      setStatus(recognizing?'Recognizing…':'Idle.'); };
+    document.getElementById('clrBtn').onclick = () => {
+      if (classifier && counts[selectedSeal]) { classifier.clearClass(selectedSeal); counts[selectedSeal]=0;
+        renderSeals(); setStatus(`Cleared "${selectedSeal}".`); } };
+
+    /* ---- Persistence ---- */
+    function datasetToObj() {
+      const ds = classifier.getClassifierDataset(), obj = {};
+      Object.keys(ds).forEach(k => obj[k] = { data: Array.from(ds[k].dataSync()), shape: ds[k].shape });
+      return obj;
+    }
+    function objToDataset(obj) {
+      const ds = {}; Object.keys(obj).forEach(k => { ds[k] = tf.tensor(obj[k].data, obj[k].shape);
+        counts[k] = obj[k].shape[0]; });
+      classifier.setClassifierDataset(ds);
+    }
+    document.getElementById('saveBtn').onclick = () => {
+      if (!classifier.getNumClasses()) return setStatus('Nothing to save.');
+      localStorage.setItem('naruto_knn', JSON.stringify(datasetToObj()));
+      setStatus('Saved to this browser.'); };
+    document.getElementById('loadBtn').onclick = () => {
+      const raw = localStorage.getItem('naruto_knn');
+      if (!raw) return setStatus('No saved data found.');
+      objToDataset(JSON.parse(raw)); renderSeals(); setStatus('Loaded saved data.'); };
+    document.getElementById('expBtn').onclick = () => {
+      if (!classifier.getNumClasses()) return setStatus('Nothing to export.');
+      const blob = new Blob([JSON.stringify(datasetToObj())], {type:'application/json'});
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = 'naruto-seals.json'; a.click(); setStatus('Exported JSON.'); };
+    const fileIn = document.getElementById('fileIn');
+    document.getElementById('impBtn').onclick = () => fileIn.click();
+    fileIn.onchange = e => { const f = e.target.files[0]; if (!f) return;
+      const rd = new FileReader(); rd.onload = () => { try {
+        objToDataset(JSON.parse(rd.result)); renderSeals(); setStatus('Imported dataset.'); }
+        catch(err){ setStatus('Import failed: bad file.'); } }; rd.readAsText(f); };
+
+    /* ---- Panel show/hide + keyboard ---- */
+    function setPanel(v){ panel.style.display = v?'block':'none'; toggleP.style.display = v?'none':'block'; }
+    document.getElementById('hideBtn').onclick = () => setPanel(false);
+    toggleP.onclick = () => setPanel(true);
+    window.addEventListener('keydown', e => {
+      if (e.repeat) return;
+      if (e.code === 'Space') { e.preventDefault(); capBtn.click(); }
+      else if (e.key.toLowerCase() === 'r') recBtn.click();
+      else if (e.key.toLowerCase() === 'h') setPanel(panel.style.display === 'none');
     });
 
-    h.setOptions({
-        maxNumHands: 2,
-        modelComplexity: 1,
-        minDetectionConfidence: 0.65,
-        minTrackingConfidence: 0.65
-    });
+    /* ===================== INIT ===================== */
+    function init() {
+      classifier = knnClassifier.create();
+      renderSeals();
+      const saved = localStorage.getItem('naruto_knn');
+      if (saved) { try { objToDataset(JSON.parse(saved)); renderSeals();
+        setStatus('Loaded saved seals. Ready.'); } catch(e){ setStatus('Ready.'); } }
+      else setStatus('Ready. Train your first seal!');
 
-    h.onResults(onResults);
-
-    const cam = new Camera(vElement, {
-        onFrame: async () => { await h.send({ image: vElement }); },
-        width: 1280, height: 720
-    });
-    cam.start();
+      const h = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+      h.setOptions({ maxNumHands:2, modelComplexity:1, minDetectionConfidence:.6, minTrackingConfidence:.6 });
+      h.onResults(onResults);
+      const cam = new Camera(vElement, { onFrame: async () => { await h.send({ image: vElement }); },
+        width:1280, height:720 });
+      cam.start();
+      requestAnimationFrame(render);
+    }
+    // Wait for tfjs + knn globals to be present.
+    (function waitLibs(){
+      if (window.tf && window.knnClassifier && window.Hands && window.Camera) init();
+      else setTimeout(waitLibs, 60);
+    })();
   </script>
 </body>
 </html>
