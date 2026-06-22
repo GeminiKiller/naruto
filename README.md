@@ -1,44 +1,77 @@
-# NARUTO JUTSU — Hand-Seal Gesture Detection
+# NARUTO JUTSU — Trainable 12 Hand Seals
 
-Real-time **hand-seal recognition** in the browser using [MediaPipe Hands](https://developers.google.com/mediapipe).
-Form Naruto-style finger seals in front of your webcam and the matching jutsu
-triggers an animated effect.
+Real-time **hand-seal recognition** in the browser. It uses
+[MediaPipe Hands](https://developers.google.com/mediapipe) to extract hand
+landmarks and a **TensorFlow.js KNN classifier** you train yourself, so it can
+learn all **12 Naruto zodiac seals** (Rat, Ox, Tiger, Hare, Dragon, Snake,
+Horse, Ram, Monkey, Bird, Dog, Boar). Recognized seals trigger animated jutsu
+effects.
 
-## How to use
+Everything runs client-side in a single `index.html` — no build step, no Python.
 
-Open `index.html` in a browser (Chrome recommended) and allow camera access.
-Hold a seal for a moment to charge it — the meter at the bottom fills, then the
-jutsu fires.
+## Why landmark-based (not Teachable Machine)?
 
-> It's a webpage that uses your camera, so it must be served over `https://` or
-> `http://localhost`. The quickest local way:
-> ```bash
-> python3 -m http.server 8000
-> # then open http://localhost:8000
-> ```
+The classifier is trained on **hand landmark coordinates**, not raw pixels.
+That makes it invariant to background, lighting, clothing, and where you stand —
+unlike an image model (e.g. Teachable Machine), which learns the whole picture
+and overfits to your room. Landmark vectors are also tiny and fast.
 
-## Jutsu / Gestures
+> ⚠️ **Caveat:** many seals are two-handed and interlocked (Tiger, Ram, Snake,
+> Dragon…). MediaPipe can struggle to track overlapping hands, so those seals
+> need more training samples and may be less reliable than open one-hand poses.
 
-| Seal | How to form it | Effect |
-|------|----------------|--------|
-| **Clone Seal** | Both hands, index + middle fingers up (✌ + ✌), hands close together | **Shadow Clone Jutsu** — shimmering ghost copies of your hand skeleton + a smoke puff |
-| **Tiger Seal** | Both hands together, only index fingers up (☝ ☝) | **Fire Style** — animated flame + spark particles erupt between your fingertips |
-| **Open Palm** | One open hand | **Summoning** — a Naruto / Sasuke chakra video appears at your hand |
+## Run it
 
-The blue skeleton overlay shows the live hand tracking so you know detection is
-working.
+The camera requires `https://` or `localhost`:
+
+```bash
+python3 -m http.server 8000
+# open http://localhost:8000
+```
+
+## Train your seals
+
+1. In the **Seal Trainer** panel (top-right), click a seal to select it.
+2. **Hold Capture** (button or `Space`) while making that seal in front of the
+   camera. Grab **40–80 samples** each, varying angle and distance. The count
+   updates live.
+3. Repeat for every seal you want.
+4. Click **Recognize** (or press `R`). The detected seal and a confidence bar
+   show in the top-left; a stable, confident match fires its effect.
+
+**Persistence:** `Save`/`Load` keep your dataset in this browser's
+localStorage; `Export`/`Import` move it as a JSON file (great for backing up or
+sharing a trained set).
+
+| Key | Action |
+|-----|--------|
+| `Space` | Toggle Capture |
+| `R` | Toggle Recognize |
+| `H` | Show/hide panel |
+
+## Effects
+
+Each recognized seal maps to an effect (`EFFECT` map in `index.html` — easy to
+edit):
+
+- **Tiger / Dragon / Snake → Fire Style:** flame + spark particles.
+- **Ram / Bird → Shadow Clone:** ghost skeleton clones, smoke puff, and the
+  `assets/naruto.mp4` overlay.
+- **Everything else → Chakra burst:** a coloured spark ring (hue per seal).
 
 ## How it works
 
-- **MediaPipe Hands** returns 21 landmarks per hand each frame.
-- `fingerStates()` decides which fingers are extended (tip farther from the
-  wrist than the PIP joint).
-- `classify()` maps the finger pattern to a seal; `detectJutsu()` combines both
-  hands (and their proximity) into a jutsu.
-- Effects are drawn with a `requestAnimationFrame` particle system on a canvas,
-  independent of the detection frame rate, so animations stay smooth.
+- `normalizeHand()` translates landmarks to the wrist and scales by hand size →
+  position/scale-invariant features (21 × xyz = 63 per hand).
+- `featureVector()` packs both hands by handedness + presence flags → 128 dims.
+- A **KNN classifier** (`@tensorflow-models/knn-classifier`) stores your samples
+  and predicts via nearest neighbours; predictions are smoothed over recent
+  frames before firing an effect.
+- A `requestAnimationFrame` canvas particle system renders effects independently
+  of the detection rate, so animations stay smooth.
 
 ## Files
 
-- `index.html` — the entire app (detection + effects, no build step).
-- `assets/naruto.mp4`, `assets/sasuke.mp4` — summon clips for the Open Palm gesture.
+- `index.html` — entire app: detection, training, effects.
+- `assets/naruto.mp4` — overlay used by the Shadow Clone effect.
+- `assets/sasuke.mp4` — spare asset (unused by default; map it in `EFFECT` if you like).
