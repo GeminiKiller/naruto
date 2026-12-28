@@ -343,7 +343,7 @@
       for (const n of ['doubt', 'near', 'row']) this[n] = new Uint8Array(grid.w * grid.h);
       this.steps = [];
       for (const k of [2, 4, 8]) this.steps.push(makeCanvas(Math.ceil(w / k), Math.ceil(h / k)));
-      this.probe = makeCanvas(32, 18, { willReadFrequently: true });
+      this.probe = makeCanvas(32, 18, { willReadFrequently: true }); this.scout = makeCanvas(grid.w, grid.h, { willReadFrequently: true });
       this.guess = makeCanvas(160, 90, { willReadFrequently: true });
       this.forget();
       if (old && Math.abs(old.w / old.h - w / h) < 0.02) {
@@ -353,7 +353,25 @@
     }
     forget() {
       if (this.plate) { this.plate.x.clearRect(0, 0, this.plate.w, this.plate.h); this.doubt.fill(1); }
-      this.known = 0; this.stale = this.miniOld = true; this.odd = 0;
+      this.known = 0; this.stale = this.miniOld = true; this.odd = 0; this.anchor = null;
+    }
+
+    // Did the camera itself move, as a phone in the hand does? Then what is seen now fits
+    // the first view better a little to the side than in place. The part of the room behind
+    // you has moved along, so what was remembered of it is worth nothing.
+    moved() {
+      const { x, w, h } = this.scout;
+      x.globalCompositeOperation = 'copy'; x.drawImage(this.seen.c, 0, 0, w, h);
+      const d = x.getImageData(0, 0, w, h).data, now = new Float32Array(w * h);
+      let sum = 0, n = 0;
+      for (let i = 0; i < now.length; i++) { const on = d[i * 4 + 3] > 240; now[i] = on ? d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11 : -1; if (on) { sum += now[i]; n++; } }
+      const level = n ? sum / n : 1; for (let i = 0; i < now.length; i++) if (now[i] >= 0) now[i] *= 110 / Math.max(level, 8); // the exposure does not matter
+      const was = this.anchor; if (!was) { this.anchor = now; return false; }
+      const gap = (dx, dy) => { let t = 0, m = 0; for (let j = Math.max(0, -dy); j < h - Math.max(0, dy); j++) for (let i = Math.max(0, -dx); i < w - Math.max(0, dx); i++) { const a = was[j * w + i], b = now[(j + dy) * w + i + dx]; if (a >= 0 && b >= 0) { t += Math.abs(a - b); m++; } } return m > w * h * 0.12 ? t / m : Infinity; };
+      const here = gap(0, 0); if (!(here > 2.2)) return false;
+      let best = here; for (const r of [1, 2, 4]) for (const [dx, dy] of [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, r], [r, -r], [-r, -r]]) best = Math.min(best, gap(dx, dy));
+      if (best > here * 0.7) return false;
+      this.anchor = now; return true;
     }
 
     // The person's silhouette grown by `m` pixels, used as a stamp.
@@ -424,6 +442,7 @@
       this.alone = matte.area < 0.015 ? this.alone + 1 : 0;
       x.globalCompositeOperation = 'destination-out'; if (this.alone < 3) Room.stamp(x, matte, w, h, w * 0.022);
       x.globalCompositeOperation = 'source-over';
+      if (this.moved()) { const { anchor } = this; this.forget(); this.anchor = anchor; }
       if (!this.compare()) return;
       p.globalCompositeOperation = 'destination-over'; p.drawImage(c, 0, 0); // new parts count at once
       p.globalCompositeOperation = 'source-over';

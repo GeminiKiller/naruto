@@ -44,26 +44,40 @@
     const facing = Math.abs((p[5].x - p[0].x) * (p[17].y - p[0].y) -
                             (p[5].y - p[0].y) * (p[17].x - p[0].x)) / (size * size);
 
+    // How far the hand leans: 0 = upright, 90 = sideways, 180 = hanging down.
+    const lean = angleBetween(unit(p[9].x - p[0].x, p[9].y - p[0].y), { x: 0, y: -1 });
+
     const [i, m, r, k] = reach;
+    // These fingers are up, and clearly higher than the others.
+    const only = (up, down, gap) => Math.min(...up) > 1.15 && Math.min(...up) - Math.max(...down) > gap;
     let pose = 'none';
-    if (Math.min(i, m, r, k) > 1.17) pose = 'open';
-    else if (Math.min(i, m) > 1.15 && Math.min(i, m) - Math.max(r, k) > 0.12) pose = 'two';
-    else if (i > 1.15 && i - Math.max(m, r, k) > 0.16) pose = 'one';
+    const apart = dist(p[4], p[8]) / size;
+    if ((apart < 0.36 && only([m, r, k], [i], 0.08)) || (apart < 0.46 && facing > 0.25 && only([m, r, k], [i], 0.16))) pose = 'ring'; // thumb and index meet, or nearly
+    else if (Math.min(i, m, r, k) > 1.17) pose = 'open';
+    else if (only([i, m, r], [k], 0.12)) pose = 'three';
+    else if (only([i, k], [m, r], 0.16)) pose = 'horns';
+    else if (only([i, m], [r, k], 0.12)) pose = 'two';
+    else if (only([i], [m, r, k], 0.16)) pose = 'one';
+    else if (only([k], [i, m, r], 0.3) && lean < 35) pose = 'horns'; // the tracker often drops the index finger
+    else if (Math.max(i, m, r, k) < 1.12 && thumbUp(p, size)) pose = 'thumb';
     else if (Math.max(i, m, r, k) < 0.98) pose = 'fist';
 
     const knuckle = pose === 'two' ? mid(p[5], p[9]) : p[5];
     const tip = pose === 'two' ? mid(p[8], p[12]) : p[8];
     return {
-      side: raw.side, score: raw.score, p, size, palm, facing, reach, pose, knuckle, tip,
+      side: raw.side, score: raw.score, p, size, palm, facing, lean, reach, pose, knuckle, tip,
       // From the wrist, not the knuckle: where fingers overlap the joints get mixed
       // up, but this long line still points the right way.
       dir: unit(tip.x - p[0].x, tip.y - p[0].y),
       // Ring and little finger folded right into the palm, or half open because they
       // are laced into the other hand, as in the clasped Tiger seal.
-      tucked: Math.max(r, k) < 0.9, laced: Math.max(r, k) > 1
+      tucked: Math.max(r, k) < 0.97, laced: Math.max(r, k) > 1
     };
   }
   const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  // The thumb stands straight up and is the highest part of the hand by far.
+  const thumbUp = (p, size) => angleBetween(unit(p[4].x - p[2].x, p[4].y - p[2].y), { x: 0, y: -1 }) < 40 &&
+    Math.min(...p.slice(5).map(q => q.y)) - p[4].y > 0.22 * size;
 
   /* ------------------------------------------------------------------ *
    *  Hands over time
@@ -152,35 +166,52 @@
     return angle > 45 && angle < 135 && segmentGap(a.knuckle, a.tip, b.knuckle, b.tip) < 0.3 * (a.size + b.size);
   }
 
-  // Returns { seal: 'clone' | 'fire' | 'teleport' | null, palms: { L, R } }
+  // What one hand asks for on its own. Every jutsu can be cast this way, because the
+  // other hand may be holding the phone.
+  function sign(h) {
+    if (h.pose === 'two') return pointsSideways(h) ? 'clone' : pointsUp(h) && h.tucked ? 'teleport' : null;
+    if (h.pose === 'one') return pointsUp(h) && h.facing > 0.3 ? 'fire' : null; // edge-on, it is a finger on the lips
+    if (h.pose === 'three') return pointsUp(h) ? 'dragon' : null;
+    if (h.pose === 'ring') return h.lean < 70 ? 'sharingan' : null;
+    if (h.pose === 'thumb') return 'swap';
+    if (h.pose === 'fist') return h.facing > 0.4 && h.lean < 45 ? 'cloak' : null;
+    return null;
+  }
+  // Powers that sit in the hand for as long as it keeps the shape. An open hand seen
+  // edge-on is a clap, and one that hangs down is only resting.
+  const power = h => (h.lean > 115 ? null : h.pose === 'open' && h.facing > 0.36 ? 'rasengan' : h.pose === 'horns' ? 'chidori' : null);
+
+  // Returns { seal, palms: { L, R } }. seal is the name of a jutsu or null; a palm is a
+  // hand with its `power`, or null.
   function readSeal(hands, merged) {
     const out = { seal: null, palms: { L: null, R: null } };
     const [a, b] = hands;
+    const hold = h => { h.power = power(h); if (h.power) out.palms[h.side] = h; };
 
     if (hands.length === 2) {
       const s = (a.size + b.size) / 2;
       const apart = dist(a.palm, b.palm) / s;
-      if (raised(a) && raised(b)) {
-        if (isCross(a, b)) out.seal = 'clone';
-        else if (angleBetween(a.dir, b.dir) < 38 && pointsUp(a) && pointsUp(b) && apart < 2.8) out.seal = 'fire';
-      } else if (apart > 2.4) {
-        const one = [a, b].find(h => h.pose === 'two' && h.tucked && pointsUp(h));
-        if (one) out.seal = 'teleport';
+      if (isCross(a, b)) out.seal = 'clone';
+      else if (raised(a) && raised(b) && angleBetween(a.dir, b.dir) < 38 && pointsUp(a) && pointsUp(b) && apart < 2.8) out.seal = 'fire';
+      else if (apart > 2.4) {
+        // A fist is also what a resting hand looks like, so any other sign beats it.
+        const signs = hands.map(sign), clear = signs.filter(n => n && n !== 'cloak');
+        out.seal = clear[0] || (hands.some(power) ? null : signs[0] || signs[1]);
       }
-      if (apart > 1.7) for (const h of hands) if (isOpenPalm(h)) out.palms[h.side] = h;
+      if (apart > 1.7) hands.forEach(hold);
     } else if (hands.length === 1) {
-      // Two fingers held flat across the chest only happens in the clone seal,
-      // so it counts even when the upright hand behind them was missed.
-      if (raised(a) && (merged === 'crossed' || (a.pose === 'two' && pointsSideways(a)))) out.seal = 'clone';
-      else if (raised(a) && pointsUp(a) && (merged || (a.pose === 'two' && a.laced))) out.seal = 'fire';
-      else if (a.pose === 'two' && a.tucked && pointsUp(a) && !merged) out.seal = 'teleport';
-      if (!merged && isOpenPalm(a)) out.palms[a.side] = a;
+      // Hands that touch often merge into one. Two fingers held flat across the chest
+      // are the clone seal even when the upright hand behind them was missed.
+      if (merged) {
+        if (raised(a) && merged === 'crossed') out.seal = 'clone';
+        else if (raised(a)) out.seal = pointsSideways(a) && a.pose === 'two' ? 'clone' : pointsUp(a) ? 'fire' : null;
+      } else {
+        out.seal = a.pose === 'two' && a.laced && pointsUp(a) ? 'fire' : sign(a);
+        hold(a);
+      }
     }
     return out;
   }
-
-  // Fingers out and the palm turned to the camera. Edge-on open hands are claps.
-  const isOpenPalm = h => h.pose === 'open' && h.facing > 0.36;
 
   /* ------------------------------------------------------------------ *
    *  Holding a seal charges it, then casts once
@@ -373,6 +404,6 @@
     return out;
   }
 
-  NJ.seals = { readHand, readSeal, sampleFrom, sampleGap, HandTracker, SealHold, SealBook, ZODIAC, clamp, dist };
+  NJ.seals = { readHand, readSeal, sign, power, sampleFrom, sampleGap, HandTracker, SealHold, SealBook, ZODIAC, clamp, dist };
   if (typeof module !== 'undefined' && module.exports) module.exports = NJ.seals;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -3,20 +3,32 @@
  */
 (function () {
   'use strict';
-  const { readSeal, sampleFrom, HandTracker, SealHold, SealBook, ZODIAC, clamp } = NJ.seals;
+  const { readSeal, readHand, sampleFrom, HandTracker, SealHold, SealBook, ZODIAC, clamp } = NJ.seals;
   const { Matte, Cutout, Room, makeCanvas } = NJ.cutout;
   const PLACES = NJ.places.list;
   const $ = id => document.getElementById(id);
   const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 
+  // Phones, tablets and narrow windows: the camera fills the screen and the controls lie
+  // on top of it. app.css has the same condition.
+  const full = matchMedia('(max-width: 640px), (max-aspect-ratio: 1/1), (max-height: 560px)');
+  const touch = matchMedia('(pointer: coarse)').matches;
+
+  // how: the sign, as the panels put it. one: the same with one hand, because the other
+  // one may be holding the phone. done: what to say once it is cast.
   const JUTSU = {
-    clone: { name: 'Shadow clone', short: 'Clones', kanji: '影分身の術', how: 'Cross two fingers of each hand', rgb: '255,122,26' },
-    fire: { name: 'Great fireball', short: 'Fireball', kanji: '豪火球の術', how: 'Clasp both hands, index fingers up', rgb: '240,52,43' },
-    teleport: { name: 'Flying thunder god', short: 'Teleport', kanji: '飛雷神の術', how: 'Raise two fingers of one hand', rgb: '255,212,0' },
-    rasengan: { name: 'Rasengan', short: 'Rasengan', kanji: '螺旋丸', how: 'Open your right palm, and hold it to grow', rgb: '31,164,255' },
-    chidori: { name: 'Chidori', short: 'Chidori', kanji: '千鳥', how: 'Open your left palm', rgb: '123,108,255' }
+    clone: { name: 'Shadow clone', short: 'Clones', kanji: '影分身の術', rgb: '255,122,26', how: 'Cross two fingers of each hand', one: 'two fingers, held sideways', done: '<b>Seven of you.</b> Move, and they follow a moment later.' },
+    fire: { name: 'Great fireball', short: 'Fireball', kanji: '豪火球の術', rgb: '240,52,43', how: 'Clasp both hands, index fingers up', one: 'one finger up', done: '<b>Hold the sign</b> and the fire keeps burning.' },
+    teleport: { name: 'Flying thunder god', short: 'Teleport', kanji: '飛雷神の術', rgb: '255,212,0', how: 'Two fingers up', one: 'two fingers up', done: '<b>Gone.</b> Stay in front of the camera.' },
+    rasengan: { name: 'Rasengan', short: 'Rasengan', kanji: '螺旋丸', rgb: '31,164,255', how: 'Open palm', one: 'an open palm', done: '<b>Rasengan.</b> Keep your palm open and it grows.' },
+    chidori: { name: 'Chidori', short: 'Chidori', kanji: '千鳥', rgb: '123,108,255', how: 'Index and little finger up', one: 'index and little finger up', done: '<b>Chidori.</b> Move your hand and the lightning follows.' },
+    sharingan: { name: 'Sharingan', short: 'Sharingan', kanji: '写輪眼', rgb: '214,18,30', how: 'Thumb and index make a ring', one: 'thumb and index in a ring', done: '<b>Look into the camera.</b> Make the ring again for other eyes.' },
+    cloak: { name: 'Nine-tails cloak', short: 'Nine tails', kanji: '九尾の衣', rgb: '255,90,31', how: 'Raise a fist', one: 'a raised fist', done: '<b>Nine tails.</b> Raise your fist again to keep them.' },
+    dragon: { name: 'Water dragon', short: 'Dragon', kanji: '水龍弾の術', rgb: '23,142,230', how: 'Three fingers up', one: 'three fingers up', done: '<b>Stand still.</b> It circles you, then it comes for the camera.' },
+    swap: { name: 'Substitution', short: 'Swap', kanji: '変わり身の術', rgb: '63,174,90', how: 'Thumbs up', one: 'thumbs up', done: '<b>Only a log.</b> Move now, and step out of the smoke somewhere else.' }
   };
   const NAMES = Object.keys(JUTSU);
+  const signOf = j => (touch ? j.one : j.how.replace(/^./, c => c.toLowerCase()));
 
   /* ------------------------------------------------------------------ *
    *  Saved between visits
@@ -32,7 +44,7 @@
     const saved = read(KEEP) || read(OLD);
     try { if (saved) { book.load(saved); if (saved.casts) casts = cleanCasts(saved.casts); } } catch (e) { /* nothing worth keeping */ }
   })();
-  function cleanCasts(c) { const out = {}; for (const { name } of ZODIAC) if (['clone', 'fire', 'teleport'].includes(c[name])) out[name] = c[name]; return out; }
+  function cleanCasts(c) { const out = {}; for (const { name } of ZODIAC) if (NAMES.includes(c[name])) out[name] = c[name]; return out; }
   const saveSeals = () => write(KEEP, { ...book.toJSON(), casts });
   const prefs = { muted: false, ...(read(PREFS) || {}) };
 
@@ -40,23 +52,23 @@
    *  Parts
    * ------------------------------------------------------------------ */
   const sound = new NJ.sound.Sound(), vision = new NJ.Vision(), cutout = new Cutout(), matte = new Matte(), room = new Room();
-  const tracker = new HandTracker(), hold = new SealHold({ clone: 0.45, fire: 0.45, teleport: 0.7, default: 0.6 });
+  const tracker = new HandTracker(), hold = new SealHold({ clone: 0.45, fire: 0.5, teleport: 0.7, cloak: 0.8, swap: 0.7, default: 0.6 });
   const show = new NJ.effects.Show($('view'), sound, { onArrive: arrived, onPalm: name => announce(JUTSU[name], JUTSU[name].rgb), calm: matchMedia('(prefers-reduced-motion: reduce)').matches });
   const video = document.createElement('video'); video.muted = video.playsInline = true;
   // Safari only keeps videos running that are part of the page.
-  for (const v of [video, show.palms.R.clip.v, show.palms.L.clip.v]) { v.className = 'feed'; v.setAttribute('aria-hidden', 'true'); $('view').after(v); }
+  for (const v of [video, ...Object.values(show.clips).map(c => c.v)]) { v.className = 'feed'; v.setAttribute('aria-hidden', 'true'); $('view').after(v); }
   const frame = makeCanvas(1280, 720), small = makeCanvas(256, 144, { willReadFrequently: true });
   let running = false, starting = false, stream = null, hands = [], person = null, pending = null, visits = 0;
-  const world = { frame: frame.c, matte, room, person: null, palms: { L: null, R: null }, held: null, charge: 0, at: null, rgb: '255,255,255', fresh: false };
+  const world = { frame: frame.c, matte, room, person: null, palms: { L: null, R: null }, eyes: null, held: null, charge: 0, at: null, rgb: '255,255,255', fresh: false };
 
   /* ------------------------------------------------------------------ *
    *  Starting up
    * ------------------------------------------------------------------ */
   const PROBLEMS = {
-    NotAllowedError: ['The camera is blocked.', 'Allow it from the icon in the address bar, then try again.'],
+    NotAllowedError: ['The camera is blocked.', touch ? 'Allow the camera for this page in your browser settings, then try again.' : 'Allow it from the icon in the address bar, then try again.'],
     NotFoundError: ['No camera found.', 'Plug one in, then try again.'],
     NotReadableError: ['Another app is using the camera.', 'Close it, then try again.'],
-    Insecure: ['This page cannot use the camera.', 'Browsers allow it on https pages, on localhost, or when you open index.html from your own computer.'],
+    Insecure: window.isSecureContext ? ['This browser cannot use the camera.', 'Open this page in Safari or Chrome instead.'] : ['This page cannot use the camera.', 'Browsers allow it on https pages, on localhost, or when you open index.html from your own computer.'],
     Ended: ['The camera stopped.', 'Check that it is plugged in, then try again.'],
     Download: ['The hand tracker did not download.', 'Check your connection, then try again.'],
     Engine: ['The hand tracker could not start here.', 'Try again in an up-to-date Chrome, Edge or Safari.']
@@ -70,20 +82,41 @@
   }
   function fail(kind) {
     const [title, fix] = PROBLEMS[kind] || PROBLEMS.NotReadableError;
-    running = false; show.reset(); closeCamera(); state('problem');
+    running = false; pending = null; show.reset(); closeCamera(); stayAwake(false); state('problem');
     $('pitch').textContent = ''; $('pitch').append(el('b', '', ''), ' ' + fix); $('pitch').firstChild.textContent = title;
-    $('start').firstChild.textContent = 'Try again';
+    $('start').querySelector('span').textContent = 'Try again';
     say(WELCOME, 0);
   }
 
-  async function openCamera() {
+  // facing: 'user' is the camera on the screen's side, shown like a mirror.
+  let facing = 'user';
+  async function openCamera(want = 'user') {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('no camera api'), { name: 'Insecure' });
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
-    stream.getVideoTracks()[0].addEventListener('ended', () => { if (running) fail('Ended'); });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: want, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    const track = stream.getVideoTracks()[0];
+    facing = (track.getSettings && track.getSettings().facingMode) || want;
+    track.addEventListener('ended', () => { if (running && stream && stream.getVideoTracks()[0] === track) fail('Ended'); });
     video.srcObject = stream;
     await video.play();
   }
   function closeCamera() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; video.srcObject = null; }
+
+  // Phones have a second camera, to film someone else.
+  let flipping = false;
+  async function flip() {
+    if (!running || flipping || recording) return;
+    flipping = true; const was = facing, want = was === 'environment' ? 'user' : 'environment';
+    closeCamera(); // most phones open only one at a time
+    try { await openCamera(want); }
+    catch (e) { console.warn(e); await openCamera(was).then(() => say('<b>The other camera did not start.</b>', 3), err => fail(err.name)); }
+    flipping = false; if (!running) return;
+    room.forget(); show.memory.clear(); matte.ready = false; seenTime = -1; fit(); tracker.reset(); hold.reset();
+  }
+  // Nobody touches the screen while making seals, so keep it from going dark.
+  let lock = null;
+  async function stayAwake(on) {
+    try { if (!on) { if (lock) lock.release(); lock = null; } else if (navigator.wakeLock) lock = await navigator.wakeLock.request('screen'); } catch (e) { /* not now */ }
+  }
 
   async function start() {
     if (starting || running) return;
@@ -92,7 +125,8 @@
   }
   async function begin() {
     sound.unlock(); setTimeout(() => sound.play('clap'), 80);
-    for (const p of Object.values(show.palms)) { p.clip.wake(); p.clip.rest(); } // phones only play video after a tap
+    for (const c of Object.values(show.clips)) { c.wake(); c.rest(); } // phones only play video after a tap
+    vision.turn(full.matches && shape() < 1.1);
     state('loading'); progress(0);
     let kind = null, seen = false, done = 0;
     const engine = vision.load(p => { done = p; progress(p, p >= 1 && !seen ? 'Allow the camera to begin' : ''); })
@@ -102,8 +136,11 @@
     seen = true; progress(done);
     await engine;
     if (kind) return fail(kind);
-    fit(); tracker.reset(); hold.reset();
-    running = true; last = 0; restarts = 0; state('live'); sound.play('drum');
+    // The start-up test showed how fast this device is.
+    size = !vision.fast ? 2 : vision.pace < 30 ? 0 : vision.pace < 70 ? 1 : 2; slow = 0;
+    running = true; last = 0; restarts = 0; liveAt = performance.now(); state('live'); sound.play('drum'); stayAwake(true);
+    fit(); layout(); tracker.reset(); hold.reset();
+    navigator.mediaDevices.enumerateDevices().then(all => { $('flip').hidden = !touch || all.filter(d => d.kind === 'videoinput').length < 2; }, () => {});
     requestAnimationFrame(tick);
   }
 
@@ -111,25 +148,44 @@
    *  Picture size. Drops a step when the device cannot keep up.
    * ------------------------------------------------------------------ */
   const SIZES = [1280, 960, 720, 540];
-  let size = vision.fast ? 0 : 2, slow = 0;
+  let size = 1, slow = 0, crop = { x: 0, y: 0, w: 1280, h: 720 };
+  const face = $('view').parentElement, deck = document.querySelector('.caption');
+  const shape = () => (face.clientWidth && face.clientHeight ? clamp(face.clientWidth / face.clientHeight, 0.4, 2.4) : 16 / 9);
+
+  // The page follows the shape of the camera picture. On a phone it is the other way
+  // round: only the part of the picture that fills the screen is used at all.
   function fit() {
-    const vw = video.videoWidth || 1280, vh = video.videoHeight || 720, k = Math.min(1, SIZES[size] / Math.max(vw, vh));
-    const W = Math.round(vw * k / 2) * 2, H = Math.round(vh * k / 2) * 2;
+    const vw = video.videoWidth || 1280, vh = video.videoHeight || 720, want = full.matches ? shape() : vw / vh;
+    const w0 = Math.min(vw, vh * want), h0 = Math.min(vh, vw / want), k = Math.min(1, SIZES[size] / Math.max(w0, h0));
+    crop = { x: (vw - w0) / 2, y: (vh - h0) * 0.4, w: w0, h: h0, vw, vh };
+    const W = Math.round(w0 * k / 2) * 2, H = Math.round(h0 * k / 2) * 2;
     if (frame.c.width === W && frame.c.height === H && show.W === W && show.H === H) return;
     frame.c.width = W; frame.c.height = H; frame.w = W; frame.h = H;
     small.w = small.c.width = W >= H ? 256 : Math.round(256 * W / H); small.h = small.c.height = W >= H ? Math.round(256 * H / W) : 256;
-    show.resize(W, H); person = null; matte.ready = false;
-    document.documentElement.style.setProperty('--ar', (W / H).toFixed(4)); document.body.classList.toggle('upright', W < H);
+    show.resize(W, H); person = null; matte.ready = false; seenTime = -1;
+    vision.turn(W / H < 1.1).catch(e => console.warn(e));
+    document.documentElement.style.setProperty('--ar', (vw / vh).toFixed(4)); document.body.classList.toggle('upright', vw < vh);
   }
+  // How far down the picture is free of controls. Effects stay above them.
+  function layout() {
+    const all = face.getBoundingClientRect(), low = deck.getBoundingClientRect();
+    show.floor = full.matches && low.height && all.height ? clamp((low.top - all.top) / all.height, 0.5, 1) : 1;
+    document.documentElement.style.setProperty('--floor', show.floor.toFixed(3));
+  }
+  // The phone was turned, the window resized or the trainer opened.
+  let settle = 0;
+  const resized = () => { clearTimeout(settle); settle = setTimeout(() => { layout(); if (running && (!full.matches || Math.abs(shape() * frame.h / frame.w - 1) > 0.04)) fit(); }, 90); };
+  if (window.ResizeObserver) { const eye = new ResizeObserver(resized); eye.observe(face); eye.observe(deck); } else addEventListener('resize', resized);
+
   function pace(ms) {
-    slow = clamp(slow + (ms > 60 ? 0.05 : -0.04), 0, 1);
+    slow = clamp(slow + (ms > 55 ? 0.05 : -0.04), 0, 1);
     if (slow === 1 && size < SIZES.length - 1 && !show.trip) { size++; slow = 0; fit(); }
   }
 
   /* ------------------------------------------------------------------ *
    *  Main loop
    * ------------------------------------------------------------------ */
-  let last = 0, seenTime = -1, handsAt = 0, handsRan = 0, peopleAt = 0;
+  let last = 0, liveAt = 0, seenTime = -1, handsAt = 0, handsRan = 0, peopleAt = 0;
 
   function tick(now) {
     if (!running) return;
@@ -147,7 +203,14 @@
       panels(now, dt);
     }, () => { pending = null; show.reset(); });
     pace(gap * 1000);
+    if (!faceAsked && now - liveAt > 5000) { faceAsked = true; if (!(navigator.connection && navigator.connection.saveData)) vision.loadFace(idle); }
   }
+
+  // The model for the eyes comes late, so that it does not hold up the start, and settles
+  // in at a moment when nobody minds a short freeze.
+  let faceAsked = false;
+  const wantsEyes = () => !!pending && pending.name === 'sharingan';
+  const idle = () => new Promise(done => { const look = () => (wantsEyes() || !(show.busy || pending || recording || hold.charge > 0) ? done() : setTimeout(look, 300)); look(); });
 
   // One bad frame never ends the session. When a part keeps failing, it is replaced:
   // the tracker restarts on the CPU, and an effect that cannot draw is dropped.
@@ -164,11 +227,13 @@
   function restartTracker() { if (restarts++) fail('Engine'); else vision.rescue().catch(() => fail('Engine')); }
 
   // Copies the camera into `frame`, mirrored. Everything after this works on the
-  // mirrored picture, so left and right are simply what you see.
+  // mirrored picture, so left and right are simply what you see. Only the camera on the
+  // back of a phone is shown the way it is.
   function grab() {
-    if (Math.abs(video.videoWidth / video.videoHeight - frame.w / frame.h) > 0.01) fit(); // phone turned
+    if (video.videoWidth !== crop.vw || video.videoHeight !== crop.vh) fit(); // phone turned
     const { x, w, h } = frame;
-    x.setTransform(-1, 0, 0, 1, w, 0); x.drawImage(video, 0, 0, w, h); x.setTransform(1, 0, 0, 1, 0, 0);
+    if (facing !== 'environment') x.setTransform(-1, 0, 0, 1, w, 0);
+    x.drawImage(video, crop.x, crop.y, crop.w, crop.h, 0, 0, w, h); x.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   function sense(now, fresh) {
@@ -180,9 +245,13 @@
       hands = seen.hands; think(seen, dt); handsAt = performance.now();
     }
 
+    // The eyes: in every picture while something is painted on them.
+    if (!(show.wantsEyes || wantsEyes()) || !vision.faceModel) world.eyes = null;
+    else if (fresh) world.eyes = vision.eyes(frame.c);
+
     // The person: every frame while an effect needs them, otherwise now and then to
     // learn the room. The cutout always comes from the frame being shown.
-    const need = show.needsPerson || pending || hold.charge > 0;
+    const need = show.needsMatte || (pending && !wantsEyes()) || hold.charge > 0, cut = show.layered || (pending && CUTS.includes(pending.name));
     // The room is only learned while the hands are known exactly, or a raised hand
     // would be taken for a part of the wall.
     const sure = now - handsRan < 100;
@@ -194,43 +263,57 @@
       // known position has to do.
       const known = now - handsRan < Math.max(200, vision.cost.hands * 2.2) || (show.trip && show.trip.t < show.trip.cut) ? hands : [];
       // Learning the room uses the plain mask, so that a mistake in one cannot feed the other.
-      matte.update(vision.people(small.c), small.w, small.h, known, frame.w / frame.h, need ? room.bare(small, matte) : null);
+      matte.update(vision.people(small.c, frame.c), small.w, small.h, known, frame.w / frame.h, need ? room.bare(small, matte) : null);
       // Just before a teleport, look once more so the empty room matches this moment.
-      if (sure && !show.needsPerson && (pending || now - learnedAt > 250)) { learnedAt = now; room.learn(frame.c, matte); }
-      if (need) { person = cutout.render(frame.c, matte, show.look); world.fresh = true; }
+      if (sure && !show.needsMatte && (pending || now - learnedAt > 250)) { learnedAt = now; room.learn(frame.c, matte); }
+      if (cut) { person = cutout.render(frame.c, matte, show.look); world.fresh = true; }
     }
-    if (!need) person = null;
+    if (!cut) person = null;
     world.person = matte.area > 0.015 ? person : null;
   }
-  let learnedAt = 0, closeAt = 0, closeUntil = 0;
+  let learnedAt = 0, closeAt = 0, closeUntil = 0, misses = 0, missing = '';
+  const CUTS = ['clone', 'teleport', 'dragon']; // these put things behind you
 
-  // When a hand seems to be missing, look again from closer up: around the hand
-  // that was found, or in front of the chest when there was none.
+  // When a hand seems to be missing, look again from closer up: around the hand that was
+  // found, or in front of the chest when there was none. That is slow, so it is left out
+  // for signs that need no second hand, and every miss makes the next look wait longer.
+  // On a phone the other hand is probably holding it.
   function lookCloser(raws, aspect, now) {
-    if (raws.length === 2 || !matte.box) return raws;
-    const one = raws.length ? NJ.seals.readHand(raws[0], aspect) : null;
-    if (one && one.pose === 'open') return raws;
-    if (now - closeAt < Math.max(one || now < closeUntil ? 90 : 350, vision.cost.close * 3)) return raws;
+    if (raws.length === 2 || !matte.box) { misses = 0; return raws; }
+    const one = raws.length ? readHand(raws[0], aspect) : null, what = one ? 'one' : 'none';
+    if (what !== missing) { missing = what; misses = 0; }
+    if (one && (one.pose === 'open' || (['horns', 'three', 'ring', 'thumb'].includes(one.pose) && !training && !book.trained.length))) return raws;
+    const wait = one ? 90 * 2 ** Math.min(misses + (touch ? 2 : 0), 3) : now < closeUntil ? 90 : Math.min(1000, 350 * 2 ** misses);
+    if (now - closeAt < Math.max(wait, vision.cost.close * 3)) return raws;
     closeAt = now;
     const more = vision.closer(frame.c, one ? { ...one.palm, side: 4.4 * one.size } : { x: matte.box.cx * aspect, y: matte.mouth.y + 0.32, side: 0.9 });
-    if (more.length <= raws.length) return raws;
-    closeUntil = now + 1200;
+    if (more.length <= raws.length) { misses++; return raws; }
+    misses = 0; closeUntil = now + 1200;
     return more;
   }
+
+  // Seals are trained in front of the mirror, so the other camera has to be mirrored for them.
+  const mirrored = h => ({ ...h, side: h.side === 'L' ? 'R' : 'L', p: h.p.map(q => ({ x: -q.x, y: q.y, z: q.z })) });
+
+  const glimpse = { L: null, R: null };
 
   // Turns the hands into a seal, and a held seal into a jutsu.
   function think({ hands: seen, merged }, dt) {
     if (show.trip) { hold.reset(); world.palms = { L: null, R: null }; world.held = null; world.charge = 0; return; }
-    const sample = sampleFrom(seen);
+    const sample = sampleFrom(facing === 'environment' ? seen.map(mirrored) : seen);
     if (recording) { if (recording.taking) take(sample, dt); world.palms = { L: null, R: null }; world.held = null; world.charge = 0; return; }
 
     let { seal, palms } = readSeal(seen, merged);
     let known = book.predict(sample);
-    // One clear raised hand is the teleport seal, not half of a two-handed one.
-    if (known && known.half && seal === 'teleport') known = null;
+    // One hand that makes a clear sign means that sign, not half of a two-handed seal. A
+    // fist says little, so there the trained seal wins.
+    if (known && known.half && ((seal && seal !== 'cloak') || palms.L || palms.R)) known = null;
     guess = known;
     if (known) { seal = casts[known.name] || 'spark:' + known.name; palms = { L: null, R: null }; }
     if (training) { seal = null; palms = { L: null, R: null }; }
+    // A power has to be seen twice in a row: on a slow device one bad look would last
+    // long enough to light it.
+    for (const k of ['L', 'R']) { const h = palms[k], was = glimpse[k]; glimpse[k] = h && h.power; if (h && was !== h.power && !show.palms[k].on) palms[k] = null; }
 
     world.palms = palms; world.held = seal;
     if (seen.length) {
@@ -253,12 +336,16 @@
   // Gestures walk through the places in order and then bring you home.
   function nextPlace() { const here = show.place, i = here ? PLACES.indexOf(here) : -1; return PLACES[i + 1] || null; }
 
-  // A jutsu waits here until the person has been cut out of the current picture.
+  // A jutsu waits here until the picture holds what it needs: you, or your eyes.
   function launch(now) {
-    const { name, to } = pending;
-    if (world.person || !['clone', 'teleport'].includes(name)) { pending = null; return cast(name, to); }
+    const { name, to, tap } = pending, eyes = name === 'sharingan', you = matte.box && matte.area > 0.015;
     pending.since = pending.since || now;
-    if (now - pending.since > 900) { pending = null; say('<b>Nobody in view.</b> Step in front of the camera first.', 3); }
+    if (eyes ? world.eyes : CUTS.includes(name) ? world.person : NJ.jutsu[name] ? you : true) { pending = null; return cast(name, to, tap); }
+    if (eyes && !vision.faceModel) {
+      if (!pending.asked) { pending.asked = true; vision.loadFace(idle).then(() => { if (!vision.faceModel && wantsEyes()) { pending = null; say('<b>The eye tracker did not download.</b> Check your connection.', 4); } }); }
+      pending.since = now; return say('<b>One moment.</b> Fetching the eye tracker.', 1);
+    }
+    if (now - pending.since > 900) { pending = null; say(eyes ? '<b>I can\'t see your eyes.</b> Look into the camera.' : `<b>Nobody in view.</b> ${full.matches ? 'Point the camera at yourself.' : 'Step in front of the camera first.'}`, 3); }
   }
 
   // Ask for a jutsu from a click or a key.
@@ -266,31 +353,33 @@
     if (!running) return start();
     sound.unlock();
     if (recording || show.trip) return;
-    pending = { name, to };
+    pending = { name, to, tap: true };
   }
-  function cast(name, to) {
+  function cast(name, to, tap) {
     if (name.startsWith('spark:')) {
       const seal = name.slice(6); show.cast('chakra', world, `rgb(${sparkRGB(name)})`); sound.play('chakra', { step: ZODIAC.findIndex(z => z.name === seal) });
       return announce({ name: `${seal} seal`, kanji: ZODIAC.find(z => z.name === seal).kanji }, sparkRGB(name));
     }
     if (name === 'teleport') { if (to === undefined) to = nextPlace(); if (to === show.place) return say(to ? `<b>You are already there.</b> Pick another place.` : '<b>You are already home.</b> Pick a place to go to.', 3); }
     if (!show.cast(name, world, to)) return;
-    if (name === 'clone' || name === 'fire') announce(JUTSU[name], JUTSU[name].rgb);
-    if (name === 'clone') say('<b>Seven of you.</b> Move, and they follow a moment later.', 5);
-    if (name === 'fire') say('<b>Keep the seal closed</b> and the fire keeps burning.', 3);
-    if (name === 'teleport') { announce(JUTSU.teleport, JUTSU.teleport.rgb); sound.charge(0); say('<b>Gone.</b> Stay in front of the camera.', 3); }
+    casted = true;
+    if (navigator.vibrate) navigator.vibrate(30);
+    if (name === 'teleport') sound.charge(0);
+    const j = JUTSU[name], look = name === 'sharingan' ? show.acts.sharingan.look : j;
+    if (name !== 'rasengan' && name !== 'chidori') announce(look, look.rgb); // those two announce themselves
+    say(tap && full.matches ? `<b>${j.short}.</b> The sign for it: ${signOf(j)}.` : j.done, tap ? 4 : 3);
   }
   function arrived(place) {
     visits++;
     announce(place ? { name: place.name, kanji: place.kanji } : { name: 'Home', kanji: 'ただいま' }, JUTSU.teleport.rgb);
-    say(place ? `<b>${place.name}.</b> Move around, or cast something here. Raise two fingers to go on.` : '<b>Home again.</b>', 7);
+    say(place ? `<b>${place.name}.</b> ${full.matches ? 'Two fingers up takes you on.' : 'Move around, or cast something here. Raise two fingers to go on.'}` : '<b>Home again.</b>', full.matches ? 4 : 7);
   }
 
   let cardTimer = 0;
-  function announce({ name, kanji }, rgb) {
+  function announce({ name, short, kanji }, rgb) {
     const c = $('card'), box = matte.box; clearTimeout(cardTimer);
     c.classList.remove('in'); void c.offsetWidth;
-    c.querySelector('b').textContent = kanji; c.querySelector('span').textContent = name; c.style.setProperty('--spot', `rgb(${rgb})`);
+    c.querySelector('b').textContent = kanji; c.querySelector('span').textContent = (full.matches && short) || name; c.style.setProperty('--spot', `rgb(${rgb})`);
     c.classList.toggle('left', !!box && box.cx > 0.5); c.classList.add('in');
     cardTimer = setTimeout(() => c.classList.remove('in'), 1900);
   }
@@ -298,14 +387,18 @@
   /* ------------------------------------------------------------------ *
    *  Panels
    * ------------------------------------------------------------------ */
-  const cards = {};
+  // On a wide window: one wide panel, then rows of two. On a phone: one long strip.
+  const cards = {}, rows = [0, 1, 2, 3, 4].map(r => { const d = el('div', 'pair'); d.style.setProperty('--r', r); $('jutsu').append(d); return d; });
   NAMES.forEach((name, i) => {
-    const j = JUTSU[name], b = el('button', 'panel jutsu-panel'); b.type = 'button'; b.style.setProperty('--i', i); b.style.setProperty('--spot', `rgb(${j.rgb})`); b.dataset.jutsu = name;
-    b.innerHTML = `<span class="face"><span class="flood"></span><span class="art">${NJ.sealArt(name)}</span><span class="words"><span class="kanji" aria-hidden="true">${j.kanji}</span><span class="name">${j.name}</span><span class="short" aria-hidden="true">${j.short}</span><span class="how">${j.how}</span></span></span>`;
-    b.title = `Press ${i + 1}`;
+    const j = JUTSU[name], b = el('button', 'panel jutsu-panel'), single = NJ.sealArt(name, true); b.type = 'button'; b.dataset.jutsu = name; b.title = `${j.how}. Or press ${i + 1}.`;
+    b.style.setProperty('--spot', `rgb(${j.rgb})`);
+    b.innerHTML = `<span class="face"><span class="flood"></span><span class="art${single ? ' both' : ''}">${NJ.sealArt(name)}</span>${single ? `<span class="art single">${single}</span>` : ''}<span class="words"><span class="kanji" aria-hidden="true">${j.kanji}</span><span class="name">${j.name}</span><span class="short" aria-hidden="true">${j.short}</span><span class="how">${j.how}</span></span></span>`;
     b.addEventListener('click', () => request(name));
-    $('jutsu').append(b); cards[name] = b;
+    rows[(i + 1) >> 1].append(b); cards[name] = b;
   });
+  // On a phone the cards are a strip that scrolls. Bring the one being signed into view.
+  $('jutsu').addEventListener('wheel', e => { const s = $('jutsu'); if (!e.deltaX && s.scrollWidth > s.clientWidth) { s.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+  function reveal(card) { const s = $('jutsu'); s.scrollTo({ left: card.offsetLeft - (s.clientWidth - card.offsetWidth) / 2, top: card.offsetTop - (s.clientHeight - card.offsetHeight) / 2, behavior: show.calm ? 'auto' : 'smooth' }); }
   document.querySelector('.hero').innerHTML = NJ.sealArt('clone');
 
   const doors = [null, ...PLACES].map(place => {
@@ -319,29 +412,38 @@
   });
   if (document.fonts && document.fonts.load) document.fonts.load('20px "Dela Gothic One"', '雪家').then(paintDoors, paintDoors); else paintDoors();
 
-  const WELCOME = $('coach').innerHTML;
-  let quiet = 0, saying = WELCOME, homeAt = 0;
-  // Shows a line of advice and keeps it up for at least `secs` seconds.
-  function say(html, secs) { if (html !== saying) { saying = html; $('coach').innerHTML = html; } quiet = secs; }
+  const line = $('coach').firstElementChild, WELCOME = line.innerHTML;
+  let quiet = 0, saying = WELCOME, homeAt = 0, lost = 0, casted = false;
+  // Shows a line of advice and keeps it up for at least `secs` seconds. Without a line,
+  // the box goes away on a phone, where it covers a part of the picture.
+  function say(html, secs) { if (html !== saying) { saying = html; if (html) line.innerHTML = html; $('coach').classList.toggle('off', !html); } quiet = secs; }
 
   function coach(dt) {
     quiet = Math.max(0, quiet - dt);
     if (hold.seal && hold.charge > 0.12) { const j = JUTSU[hold.seal]; return say(`<b>Hold it.</b> ${j ? j.name : hold.seal.slice(6) + ' seal'} is charging.`, 0.5); }
     if (quiet > 0) return;
-    const seen = Math.floor(room.known * 10) * 10;
-    if (matte.ready && matte.area < 0.015) return say(room.known > 0.97 ? '<b>Got it.</b> The empty room is learned. Come back in.' : '<b>Nobody in view.</b> Good moment to learn the empty room.', 0.6);
-    if (show.palms.R.on) return say('<b>Rasengan.</b> Keep your palm open and it grows.', 1);
-    if (show.palms.L.on) return say('<b>Chidori.</b> Move your hand and the lightning follows.', 1);
+    const phone = full.matches, seen = Math.floor(room.known * 10) * 10, palm = Object.values(show.palms).find(p => p.on);
+    if (matte.ready && matte.area < 0.015) return say(phone ? '<b>Nobody in view.</b> Point the camera at yourself.' : room.known > 0.97 ? '<b>Got it.</b> The empty room is learned. Come back in.' : '<b>Nobody in view.</b> Good moment to learn the empty room.', 0.6);
+    if (palm) return say(JUTSU[palm.kind].done, 1);
+    if (phone) {
+      if (hands.length && !show.busy) return say('<b>I see your hand.</b> Copy a sign and hold it.', 1.2);
+      lost = hands.length || show.busy ? 0 : lost + dt;
+      return say(lost > (casted ? 9 : 0) ? '<b>Show me a hand.</b> Copy a sign and hold it, or tap a card.' : '', 0);
+    }
     if (show.scene) return say(`<b>${show.scene.place.name}.</b> Raise two fingers to go on, or press Home.`, 1);
-    if (!hands.length) return say(room.known < 0.9 ? `<b>Step out of view for a second.</b> Then your room looks truly empty when you teleport. ${seen}% learned.` : '<b>Hands up.</b> Match one of the drawings and hold it.', 1.2);
+    if (!hands.length) return say(room.known < 0.9 ? `<b>Step out of view for a second.</b> Your empty room makes the teleport look real. ${seen}% learned.` : '<b>Hands up.</b> Match one of the drawings and hold it.', 1.2);
     return say(`<b>${hands.length > 1 ? 'Two hands' : 'One hand'} in view.</b> Match one of the drawings and hold it.`, 1.2);
   }
 
+  let shown = null;
   function panels(now, dt) {
     for (const n of NAMES) {
       const live = show.active(n), charge = hold.seal === n ? hold.charge : 0, v = Math.max(live, charge), c = cards[n];
       if (c.v !== v) { c.v = v; c.style.setProperty('--v', v.toFixed(3)); c.classList.toggle('on', live > 0.02); c.classList.toggle('charging', charge > 0); }
     }
+    const signed = hold.charge > 0.1 ? cards[hold.seal] : null;
+    if (signed !== shown) { shown = signed; if (signed && full.matches) reveal(signed); }
+    document.body.classList.toggle('away', !!(show.scene || show.trip)); // the places only take up room on a phone while you travel
     const next = nextPlace();
     for (const d of doors) { d.b.classList.toggle('here', d.place === show.place); d.b.classList.toggle('next', d.place === next); }
     if (now - homeAt > 900 && room.plate) { homeAt = now; const x = doors[0].x; x.fillStyle = '#fff'; x.fillRect(0, 0, 192, 108); x.drawImage(room.plate.c, 0, 0, 192, 108); }
@@ -360,17 +462,17 @@
     b.addEventListener('keydown', e => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (d && !recording) { e.preventDefault(); chosen = ZODIAC[(ZODIAC.findIndex(z => z.name === chosen) + d + 12) % 12].name; trainer(); stamps[chosen].focus(); } });
     $('stamps').append(b); stamps[name] = b;
   }
-  for (const [v, t] of [['spark', 'Chakra burst'], ['clone', 'Clones'], ['fire', 'Fireball'], ['teleport', 'Teleport']]) { const o = el('option', '', t); o.value = v; $('casts').append(o); }
+  for (const [v, t] of [['spark', 'Chakra burst'], ...NAMES.map(n => [n, JUTSU[n].short])]) { const o = el('option', '', t); o.value = v; $('casts').append(o); }
 
   function trainer() { // redraw
     for (const { name } of ZODIAC) { const b = stamps[name], n = book.count(name), on = name === chosen; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; b.classList.toggle('known', n >= SealBook.MIN); b.querySelector('em').textContent = n || ''; b.setAttribute('aria-label', `${name}, ${n ? n + ' samples' : 'not trained'}`); }
-    $('record').firstChild.textContent = recording ? 'Stop' : `Record ${chosen}`; $('casts').value = casts[chosen] || 'spark';
+    $('record').querySelector('span').textContent = recording ? 'Stop' : `Record ${chosen}`; $('casts').value = casts[chosen] || 'spark';
     $('forget').disabled = !!recording || !book.count(chosen); $('export').disabled = !book.total; $('casts').disabled = $('import').disabled = !!recording;
   }
   function openTrainer(on) {
     if (on === training) return;
     if (!on && recording) stopRecording();
-    if (on) document.body.classList.remove('wide');
+    if (on) wide(false, true);
     training = on; $('trainer').hidden = !on; $('jutsu').hidden = on; $('train').setAttribute('aria-expanded', on); document.body.classList.toggle('training', on);
     hold.reset(); sound.charge(0); quiet = 0;
     if (on) { trainer(); $('reading').textContent = ''; say(running ? '<b>Training.</b> Jutsu are paused while this is open.' : '<b>Training needs the camera.</b> Start it first.', 1); $('record').focus({ preventScroll: true }); } else { if (running) say(book.trained.length ? '<b>Your seals are ready.</b> Make one and hold it.' : '<b>Jutsu are back on.</b>', 2); else say(WELCOME, 0); $('train').focus(); }
@@ -431,12 +533,17 @@
   /* ------------------------------------------------------------------ *
    *  Controls
    * ------------------------------------------------------------------ */
-  function setMuted(on) { prefs.muted = on; sound.mute(on); $('sound').setAttribute('aria-pressed', !on); $('sound').firstChild.textContent = on ? 'Sound off' : 'Sound on'; }
+  function setMuted(on) { prefs.muted = on; sound.mute(on); $('sound').setAttribute('aria-pressed', !on); $('sound').querySelector('span').textContent = on ? 'Sound off' : 'Sound on'; }
   function mute(on) { setMuted(on); write(PREFS, prefs); if (!on) { sound.unlock(); setTimeout(() => sound.play('clap'), 80); } }
-  function wide(on) { document.body.classList.toggle('wide', on); if (on) openTrainer(false); (on ? $('show') : $('hide')).focus({ preventScroll: true }); }
+  function wide(on, quietly) {
+    if (on === document.body.classList.contains('wide')) return;
+    if (on) openTrainer(false);
+    document.body.classList.toggle('wide', on); resized();
+    if (!quietly) (on ? $('show') : $('hide')).focus({ preventScroll: true });
+  }
 
   $('start').addEventListener('click', start);
-  $('sound').addEventListener('click', () => mute(!prefs.muted));
+  $('sound').addEventListener('click', () => mute(!prefs.muted)); $('flip').addEventListener('click', flip);
   $('train').addEventListener('click', () => openTrainer(!training)); $('close').addEventListener('click', () => openTrainer(false));
   $('hide').addEventListener('click', () => wide(true)); $('show').addEventListener('click', () => wide(false));
   $('record').addEventListener('click', record);
@@ -456,8 +563,8 @@
     if (k === '0') return request('teleport', null);
     if (NAMES[k - 1]) request(NAMES[k - 1]);
   });
-  document.addEventListener('visibilitychange', () => { sound.sleep(document.hidden); last = 0; handsRan = 0; if (!document.hidden) { tracker.reset(); hold.reset(); sound.charge(0); if (running && video.paused) video.play().catch(() => {}); } });
+  document.addEventListener('visibilitychange', () => { sound.sleep(document.hidden); last = 0; handsRan = 0; if (!document.hidden) { tracker.reset(); hold.reset(); sound.charge(0); if (running) { stayAwake(true); if (video.paused) video.play().catch(() => {}); } } });
 
   setMuted(prefs.muted);
-  if (location.hash === '#debug') window.debug = { get stream() { return stream; }, show, room, matte, vision, hold, world, sound, book, casts, request, get size() { return SIZES[size]; }, get hands() { return hands; } };
+  if (location.hash === '#debug') window.debug = { get stream() { return stream; }, show, room, matte, vision, hold, world, sound, book, casts, request, get size() { return SIZES[size]; }, get hands() { return hands; }, get crop() { return crop; }, get facing() { return facing; }, flip };
 })();

@@ -2,10 +2,11 @@
  * effects.js: everything that happens on the stage.
  *
  * Show draws one frame from the state of the world the app hands it:
- *   { frame, person, matte, room, palms, held, charge, at, fresh }
+ *   { frame, person, matte, room, palms, eyes, held, charge, at, fresh }
  * frame   mirrored camera picture          person  the same, only the person
  * matte   person mask, box and mouth       room    what is behind the person
- * palms   { L, R } open hands or null      held    seal being made right now
+ * palms   { L, R } hands with a power      held    seal being made right now
+ * eyes    from the face tracker, or null
  * All motion is timed in seconds, so it looks the same at any frame rate.
  */
 (function (root) {
@@ -285,12 +286,9 @@
   /* ------------------------------------------------------------------ *
    *  Great fireball, drawn by a small shader
    * ------------------------------------------------------------------ */
-  const FIRE_VERT = `#version 300 es
-  in vec2 p; out vec2 uv; void main(){ uv = vec2(p.x, 1. - p.y); gl_Position = vec4(p * 2. - 1., 0., 1.); }`;
-  const FIRE_FRAG = `#version 300 es
+  const NOISE = `#version 300 es
   precision highp float;
   in vec2 uv; out vec4 o;
-  uniform vec2 uMouth, uBall; uniform float uAspect, uR, uT, uFade, uGo;
 
   float h31(vec3 p){ p = fract(p * vec3(.1031, .1030, .0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
   float noise(vec3 p){
@@ -298,7 +296,9 @@
     return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
                mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z);
   }
-  float fbm(vec3 p){ float v = 0., a = .5; for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= .5; } return v / .9375; }
+  float fbm(vec3 p){ float v = 0., a = .5; for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= .5; } return v / .9375; }`;
+  const FIRE_FRAG = `${NOISE}
+  uniform vec2 uMouth, uBall; uniform float uAspect, uR, uT, uFade, uGo;
 
   void main(){
     vec2 p = vec2(uv.x * uAspect, uv.y), b = (p - uBall) / uR;
@@ -332,28 +332,44 @@
     o = vec4(col * a, a);
   }`;
 
-  class FirePainter {
-    constructor() {
-      try {
-        const c = (this.canvas = document.createElement('canvas')), gl = c.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
-        if (!gl) return;
+  // Runs fragment shaders over the whole picture, on one small canvas that all effects
+  // share: phones allow a page only a few graphics contexts, and the trackers need most.
+  const studio = { gl: null, painters: [] };
+  function openStudio() {
+    const c = (studio.canvas = document.createElement('canvas')), gl = c.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
+    const setUp = () => { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); studio.gl = gl; };
+    if (!gl) return;
+    setUp();
+    // Phones take the context away when another app needs the memory, and give it back later.
+    c.addEventListener('webglcontextlost', e => { e.preventDefault(); studio.gl = null; });
+    c.addEventListener('webglcontextrestored', () => { setUp(); studio.painters.forEach(p => p.compile()); });
+  }
+  class Painter {
+    constructor(frag) { this.frag = frag; if (!studio.canvas) openStudio(); studio.painters.push(this); this.compile(); }
+    get gl() { return this.program ? studio.gl : null; }
+    compile() {
+      const { gl } = studio; this.program = null; this.u = {}; this.tex = {};
+      if (gl) try {
         const pr = gl.createProgram();
-        for (const [t, src] of [[gl.VERTEX_SHADER, FIRE_VERT], [gl.FRAGMENT_SHADER, FIRE_FRAG]]) { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(pr, s); }
-        gl.linkProgram(pr);
+        for (const [t, src] of [[gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; out vec2 uv; void main(){ uv = vec2(p.x, 1. - p.y); gl_Position = vec4(p * 2. - 1., 0., 1.); }'], [gl.FRAGMENT_SHADER, this.frag]]) { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(pr, s); }
+        gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
         if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr) || 'link');
-        gl.useProgram(pr); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
-        const at = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
-        this.u = {}; for (const n of ['uMouth', 'uBall', 'uAspect', 'uR', 'uT', 'uFade', 'uGo']) this.u[n] = gl.getUniformLocation(pr, n);
-        c.addEventListener('webglcontextlost', e => { e.preventDefault(); this.gl = null; });
-        this.gl = gl;
-      } catch (e) { console.warn('Simple fire:', e.message); this.gl = null; }
+        for (let i = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS); i--;) { const { name } = gl.getActiveUniform(pr, i); this.u[name] = gl.getUniformLocation(pr, name); }
+        this.program = pr;
+      } catch (e) { console.warn('Simple drawing:', e.message); }
     }
-    paint(W, H, f) {
-      const gl = this.gl, c = this.canvas, k = Math.min(1, 400 / Math.min(W, H)), w = Math.round(W * k), h = Math.round(H * k);
+    // values: numbers or [x, y]. pictures: canvases. The result is good until the next call.
+    paint(W, H, values, pictures = {}) {
+      const { gl, canvas: c } = studio, k = Math.min(1, 400 / Math.min(W, H)), w = Math.round(W * k), h = Math.round(H * k);
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-      gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.uniform2f(this.u.uMouth, f.mx, f.my); gl.uniform2f(this.u.uBall, f.bx, f.by); gl.uniform1f(this.u.uAspect, W / H);
-      gl.uniform1f(this.u.uR, f.r); gl.uniform1f(this.u.uT, f.t % 200); gl.uniform1f(this.u.uFade, f.fade); gl.uniform1f(this.u.uGo, f.go);
+      gl.useProgram(this.program); gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      for (const [n, v] of Object.entries(values)) Array.isArray(v) ? gl.uniform2fv(this.u[n], v) : gl.uniform1f(this.u[n], v);
+      Object.entries(pictures).forEach(([n, src], i) => {
+        gl.activeTexture(gl.TEXTURE0 + i);
+        const first = !this.tex[n]; gl.bindTexture(gl.TEXTURE_2D, (this.tex[n] = this.tex[n] || gl.createTexture()));
+        if (first) { for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE); for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR); gl.uniform1i(this.u[n], i); }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       return c;
     }
@@ -387,8 +403,8 @@
       const power = (1 - clamp(this.fade)) * clamp(t / 0.15);
       tone(x, W, H, this.mx * W, by * H, U * 1.35 * beat, [[0, [255, 205, 150]], [0.5, [236, 128, 86]], [1, [84, 34, 52]]], power);
       light(x, this.mx * W, by * H, U * 0.85 * beat, '255,120,40', 0.4 * power);
-      const f = { mx: this.mx * W / H, my: this.my, bx: this.mx * W / H, by, r, t: t * 1.15, fade: this.fade, go: clamp(t / 0.1) * (1 - 0.35 * grow) };
-      if (show.firePainter.gl) x.drawImage(show.firePainter.paint(W, H, f), 0, 0, W, H);
+      const painter = show.painter('fire', FIRE_FRAG), mx = this.mx * W / H;
+      if (painter.gl) x.drawImage(painter.paint(W, H, { uMouth: [mx, this.my], uBall: [mx, by], uAspect: W / H, uR: r, uT: t * 1.15, uFade: this.fade, uGo: clamp(t / 0.1) * (1 - 0.35 * grow) }), 0, 0, W, H);
       else for (let i = 0; i < 4; i++) light(x, this.mx * W + Math.sin(t * 9 + i * 2) * r * 0.2 * H, by * H + Math.cos(t * 7 + i) * r * 0.2 * H, r * H * (1.5 - i * 0.3), ['255,60,10', '255,120,20', '255,200,60', '255,250,200'][i], power);
       x.save(); x.globalCompositeOperation = 'lighter'; x.lineCap = 'round';
       for (const e of this.embers) { x.globalAlpha = clamp((e.life - e.t) * 3); x.strokeStyle = e.t < e.life * 0.5 ? '#ffd27a' : '#ff6a2a'; x.lineWidth = e.s; x.beginPath(); x.moveTo(e.x, e.y); x.lineTo(e.x - e.vx * 0.03, e.y - e.vy * 0.03); x.stroke(); }
@@ -421,36 +437,46 @@
     }
   }
 
+  const POWERS = {
+    rasengan: { cry: 'ギュルル', ink: '#1fa4ff', way: 1, dim: [[0, [225, 240, 255]], [0.45, [160, 190, 235]], [1, [88, 104, 160]]] },
+    chidori: { cry: 'チチチチ', ink: '#6a5cff', way: -1, dim: [[0, [220, 226, 255]], [0.4, [140, 150, 225]], [1, [70, 72, 140]]] }
+  };
   class Palm {
-    constructor(side, clip) { Object.assign(this, { side, clip, power: 0, open: 0, forced: 0, big: 0, x: 0, y: 0, s: 0.1 }); }
+    constructor(show, side) { Object.assign(this, { show, side, kind: 'rasengan', power: 0, open: 0, forced: 0, big: 0, x: 0, y: 0, s: 0.1 }); }
     get on() { return this.power > 0.02; }
+    get clip() { return this.show.clips[this.kind]; }
+    get twin() { return this.show.palms[this.side === 'R' ? 'L' : 'R']; } // the other hand
+    get same() { return this.twin.on && this.twin.kind === this.kind; }
+    // Without a hand: beside you, on the side where the title card is not.
+    force(kind, cx) { this.kind = kind; this.forced = 3.4; this.off = (this.twin.on ? this.side === 'R' : cx > 0.5) ? 0.27 : -0.27; }
 
     update(dt, hand, show, w) {
+      if (hand && !this.on && !this.forced) this.kind = hand.power;
+      if (hand && hand.power !== this.kind) hand = null; // a new shape: let the old power go out first
       this.forced = Math.max(0, this.forced - dt);
       this.open = hand ? this.open + dt : Math.max(0, Math.min(this.open, 0.5) - dt * 2.5);
-      const want = this.forced > 0 || this.open > 0.32, was = this.on;
+      const want = this.forced > 0 || this.open > 0.32, was = this.on, { kind, clip } = this, { cry, ink, way } = POWERS[kind];
       let to = null;
       if (hand) to = [hand.palm.x * show.H, hand.palm.y * show.H, hand.size];
-      else if (this.forced > 0) { const cx = w.matte.box ? w.matte.box.cx : 0.5; to = [clamp(cx + (this.side === 'R' ? 0.27 : -0.27), 0.14, 0.86) * show.W, show.H * 0.56, 0.16 * show.U / show.H]; }
+      else if (this.forced > 0) { const cx = w.matte.box ? w.matte.box.cx : 0.5; to = [clamp(cx + this.off, 0.14, 0.86) * show.W, show.H * 0.56 * show.floor, 0.16 * show.U / show.H]; }
       if (to) { const k = was ? 1 - Math.exp(-dt / 0.055) : 1; this.x += (to[0] - this.x) * k; this.y += (to[1] - this.y) * k; this.s += (to[2] - this.s) * (was ? k * 0.4 : 1); }
       this.power = clamp(this.power + (want ? dt / 0.32 : -dt / 0.22));
-      const name = this.side === 'R' ? 'rasengan' : 'chidori';
-      if (this.on && !was) { show.onPalm(name); show.sound.loop(name, { level: 0.75, fade: 0.2 }); show.say(this.side === 'R' ? 'ギュルル' : 'チチチチ', clamp(this.x / show.W + (this.side === 'R' ? 0.05 : -0.05), 0.2, 0.8), clamp(this.y / show.H - 0.3, 0.12, 0.8), 0.09, this.side === 'R' ? '#1fa4ff' : '#6a5cff', { tilt: this.side === 'R' ? 0.12 : -0.12, life: 1.1 }); }
-      if (!this.on && was) { show.sound.stop(name, 0.25); this.clip.rest(); this.big = 0; }
+      if (this.on && !was) { if (!this.same) show.onPalm(kind); show.sound.loop(kind, { level: 0.75, fade: 0.2 }); show.say(cry, clamp(this.x / show.W + 0.05 * way, 0.2, 0.8), clamp(this.y / show.H - 0.3, 0.12, 0.8), 0.09, ink, { tilt: 0.12 * way, life: 1.1 }); }
+      if (!this.on && was) { if (!this.same) { show.sound.stop(kind, 0.25); clip.rest(); } this.big = 0; }
       if (this.on) this.held = (this.held || 0) + dt; else this.held = 0;
     }
 
     // The room dims and turns blue around the light.
     dim(x, show, share) {
-      if (this.on) tone(x, show.W, show.H, this.x, this.y, show.U * 1.3, this.side === 'R' ? [[0, [225, 240, 255]], [0.45, [160, 190, 235]], [1, [88, 104, 160]]] : [[0, [220, 226, 255]], [0.4, [140, 150, 225]], [1, [70, 72, 140]]], smooth(this.power) * share * (this.side === 'L' && !show.calm ? rnd(0.8, 1) : 1));
+      if (this.on) tone(x, show.W, show.H, this.x, this.y, show.U * 1.3, POWERS[this.kind].dim, smooth(this.power) * share * (this.kind === 'chidori' && !show.calm ? rnd(0.8, 1) : 1));
     }
 
     draw(x, show) {
       if (!this.on) return;
       const { H, U } = show, p = smooth(this.power), s = this.s * H, t = show.time;
       x.save();
-      if (this.side === 'R') { // Rasengan
-        this.big = clamp((this.held - 2.6) / 0.35); // keep holding and it opens into the great form
+      if (this.kind === 'rasengan') {
+        this.big = this.same ? 0 : clamp((this.held - 2.6) / 0.35); // keep holding and it opens into the great form
         const d = s * 1.75 * p, big = quick(this.big);
         light(x, this.x, this.y, U * (0.42 + 0.35 * big) * p, '60,165,255', 0.55);
         // A deep blue heart, so the ball stands out against a bright wall.
@@ -467,7 +493,7 @@
           x.restore();
         }
         light(x, 0, 0, d * 0.34, '255,255,255', 0.85);
-      } else { // Chidori
+      } else {
         light(x, this.x, this.y, U * 0.62 * p * (show.calm ? 1 : rnd(0.85, 1.1)), '90,130,255', show.calm ? 0.5 : 0.6 * rnd(0.7, 1)); light(x, this.x, this.y, s * 1.1 * p, '225,235,255', 0.9);
         const img = this.clip.crop(0.12, 2.9, 0.2, 0.094, 0.6, 0.8), w = s * 7.6 * p, h = w * 0.75;
         x.globalCompositeOperation = 'screen'; if (img) x.drawImage(img, this.x - w / 2, this.y - h / 2, w, h);
@@ -485,9 +511,12 @@
     constructor(canvas, sound, { onArrive = () => {}, onPalm = () => {}, calm = false } = {}) {
       Object.assign(this, { canvas, sound, onArrive, onPalm, calm });
       this.x = canvas.getContext('2d', { alpha: false }); this.x.imageSmoothingQuality = 'high';
-      this.puffs = [1, 20, 300].map(n => makePuff(n, ['#8f97b5', '#c3c9dd', '#eceff7', '#ffffff'])); this.soot = [5, 40, 77].map(n => makePuff(n, ['#1d1218', '#33232a', '#4a353b', '#66494c'])); this.firePainter = new FirePainter();
+      this.puffs = [1, 20, 300].map(n => makePuff(n, ['#8f97b5', '#c3c9dd', '#eceff7', '#ffffff'])); this.soot = [5, 40, 77].map(n => makePuff(n, ['#1d1218', '#33232a', '#4a353b', '#66494c']));
       this.memory = new Memory(18);
-      this.palms = { R: new Palm('R', new Clip('assets/naruto.mp4')), L: new Palm('L', new Clip('assets/sasuke.mp4')) };
+      this.clips = { rasengan: new Clip('assets/naruto.mp4'), chidori: new Clip('assets/sasuke.mp4') };
+      this.palms = { R: new Palm(this, 'R'), L: new Palm(this, 'L') };
+      this.painters = {}; this.painter('fire', FIRE_FRAG); for (const act of Object.values(NJ.jutsu)) if (act.warm) act.warm(this);
+      this.acts = {}; this.floor = 1; // how far down the picture can be seen; a phone has its buttons below that
       this.scene = null; this.time = 0; this.view = 0; this.smoke = []; this.words = [];
       this.clones = this.fire = this.trip = this.burst = null; this.jolt = 0; this.white = null; this.rays = null;
       this.resize(1280, 720);
@@ -501,7 +530,12 @@
     }
 
     /* small things any effect can ask for */
-    say(text, fx, fy, size, color, options) { this.words.push(new Lettering(text, fx * this.W, fy * this.H, size * this.U, color, options)); }
+    painter(name, frag) { return (this.painters[name] = this.painters[name] || new Painter(frag)); }
+    // Lettering around (fx, fy), moved as far as needed to stay in the visible picture.
+    say(text, fx, fy, size, color, options = {}) {
+      const { W, H, U } = this, s = size * U, long = [...text].length * s * 0.53, [a, b] = options.column ? [s * 0.65, long] : [long, s * 0.65], keep = (v, m, end) => (m * 2 > end ? end / 2 : clamp(v, m, end - m));
+      this.words.push(new Lettering(text, keep(fx * W, a + 0.015 * U, W), keep(fy * H, b + 0.015 * U, H * this.floor), s, color, options));
+    }
     // Where big lettering covers neither you nor the title card. The card stands at
     // the edge you are further from.
     clearSpot(cx) { const [a, b] = cx > 0.5 ? [0.32, 0.8] : [0.2, 0.68]; return Math.abs(cx - a) > Math.abs(cx - b) ? a : b; }
@@ -518,26 +552,40 @@
     /* what is happening */
     get look() { const s = this.trip ? this.trip.scene : this.scene; return s ? s.place.look : NJ.cutout.NATURAL; }
     get place() { return this.trip ? (this.trip.to ? this.trip.to.place : null) : this.scene ? this.scene.place : null; }
-    get needsPerson() { return !!(this.clones || this.trip || this.scene || this.fire); }
+    get list() { return Object.values(this.acts); }
+    get busy() { return !!(this.clones || this.trip || this.fire || this.burst || this.list.length || this.palms.R.on || this.palms.L.on); }
+    get hidden() { return this.list.some(a => a.hides); }
+    get wantsEyes() { return !!this.acts.sharingan; }
+    get needsMatte() { return !!(this.layered || this.fire || this.list.some(a => !a.plain)); } // where the person is, in every frame
+    get layered() { return !!(this.clones || this.trip || this.scene || this.list.some(a => a.layered)); } // and cut out, too
     active(name) {
       if (name === 'clone') return this.clones && this.clones.t < this.clones.life ? 1 - this.clones.t / this.clones.life : 0;
       if (name === 'fire') return this.fire ? 1 - clamp(this.fire.fade) : 0;
       if (name === 'teleport') return this.trip ? 1 : 0;
-      return this.palms[name === 'rasengan' ? 'R' : 'L'].power;
+      if (NJ.jutsu[name]) return this.acts[name] ? this.acts[name].left : 0;
+      return Math.max(...Object.values(this.palms).map(p => (p.kind === name ? p.power : 0)));
     }
 
     // Starts a jutsu. to: a place (or null for home) when teleporting.
     cast(name, w, to) {
-      if (this.trip) return false;
+      if (this.trip || this.hidden) return false;
       if (name === 'clone') { this.clones = new Clones(this, w); this.sound.play('clone'); this.focus(w.matte.box.cx, 0.45, 0.45, INK); this.shake(0.35); return true; }
       if (name === 'fire') { this.fire = new Fire(this, w); return true; }
       if (name === 'teleport') {
         if (this.clones) this.clones = null;
         if (this.fire) { this.sound.stop('fire', 0.2); this.fire = null; }
+        this.list.forEach(a => a.end && a.end(this)); this.acts = {};
         this.trip = new Trip(this, w, to ? new NJ.places.Scene(to, this.W, this.H) : null); return true;
       }
       if (name === 'chakra') { const c = w.at || { x: 0.5 * this.W / this.H, y: 0.5 }; this.burst = { x: c.x * this.H, y: c.y * this.H, t: 0, color: to }; return true; }
-      this.palms[name === 'rasengan' ? 'R' : 'L'].forced = 3.4; return true;
+      if (NJ.jutsu[name]) {
+        const on = this.acts[name]; if (on && !on.again) return false;
+        if (on) on.again(this, w); else this.acts[name] = new NJ.jutsu[name](this, w);
+        return true;
+      }
+      const { R, L } = this.palms, palm = [R, L].find(p => p.kind === name && p.on) || (name === 'rasengan' ? (R.on ? L : R) : L.on ? R : L);
+      if (palm.on && palm.kind !== name) return false;
+      palm.force(name, w.matte.box ? w.matte.box.cx : 0.5); return true;
     }
 
     backdrop(x, scene, w, empty) {
@@ -556,18 +604,22 @@
       if (this.jolt > 0) { const j = this.jolt * this.jolt * U * 0.022; x.translate(rnd(-j, j), rnd(-j, j)); x.rotate(rnd(-1, 1) * 0.006 * this.jolt); this.jolt = Math.max(0, this.jolt - dt * 2.4); }
 
       if (this.trip) { if (!this.trip.update(dt, this, w)) this.trip = null; }
+      for (const [name, a] of Object.entries(this.acts)) if (!a.update(dt, this, w)) { if (a.end) a.end(this); delete this.acts[name]; }
+      const acts = this.list, { hidden } = this;
       if (this.trip) this.trip.draw(x, this, w);
       else {
-        this.backdrop(x, this.scene, w, false);
+        this.backdrop(x, this.scene, w, hidden);
+        for (const a of acts) if (a.back) a.back(x, this, w);
         if (this.clones) { if (this.clones.update(dt, this)) this.clones.draw(x, this, w); else this.clones = null; }
-        if ((this.scene || this.clones) && w.person) x.drawImage(w.person, 0, 0, W, H);
+        if (this.layered && !hidden && w.person) x.drawImage(w.person, 0, 0, W, H);
         if (this.scene) this.scene.over(x, this.time, this.view);
+        for (const a of acts) if (a.front) a.front(x, this, w);
       }
 
       this.drawSmoke(x, dt);
       if (this.fire) { if (this.fire.update(dt, this, w)) this.fire.draw(x, this); else this.fire = null; }
-      const { R, L } = this.palms, both = R.on && L.on ? 0.6 : 1;
-      R.update(dt, this.trip ? null : w.palms.R, this, w); L.update(dt, this.trip ? null : w.palms.L, this, w);
+      const { R, L } = this.palms, both = R.on && L.on ? 0.6 : 1, busy = this.trip || hidden;
+      R.update(dt, busy ? null : w.palms.R, this, w); L.update(dt, busy ? null : w.palms.L, this, w);
       R.dim(x, this, both); L.dim(x, this, both); R.draw(x, this); L.draw(x, this);
       if (this.burst) this.drawBurst(x, dt);
       if (w.charge > 0.02 && w.at) this.drawCharge(x, w);
@@ -613,11 +665,12 @@
 
     // Everything stops at once: used when the camera goes away.
     reset() {
-      for (const n of ['fire', 'rasengan', 'chidori']) this.sound.stop(n, 0.1);
-      this.sound.ambience(null); this.clones = this.fire = this.trip = this.burst = this.scene = null; this.smoke = []; this.words = []; this.memory.clear();
-      for (const p of Object.values(this.palms)) { p.power = p.open = p.forced = 0; p.clip.rest(); }
+      for (const n of ['fire', 'rasengan', 'chidori', 'cloak', 'water']) this.sound.stop(n, 0.1);
+      this.sound.ambience(null); this.clones = this.fire = this.trip = this.burst = this.scene = null; this.acts = {}; this.smoke = []; this.words = []; this.memory.clear();
+      for (const p of Object.values(this.palms)) p.power = p.open = p.forced = 0;
+      for (const c of Object.values(this.clips)) c.rest();
     }
   }
 
-  NJ.effects = { Show };
+  NJ.effects = { Show, brush: { TAU, INK, NOISE, rnd, smooth, quick, hash, light, tone, Painter } };
 })(window);

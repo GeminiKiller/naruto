@@ -169,6 +169,58 @@
       for (let i = 0; i < 6; i++) S.zap(kit, t + 0.05 + i * rnd(0.05, 0.1), { level: 0.42 * (1 - i / 8), side: i % 2 ? 0.7 : -0.7, dur: 0.06 });
     },
 
+    // A log hitting the floor: hollow, short, dry.
+    knock(kit, t, { level = 0.9, pitch = 1 } = {}) {
+      for (const [f, l, d] of [[172, 0.9, 0.16], [418, 0.6, 0.09], [905, 0.32, 0.05]]) {
+        const o = tone(kit, t, d, 'sine', f * pitch * 1.18), g = gain(kit); o.frequency.exponentialRampToValueAtTime(f * pitch, t + 0.03);
+        chain(o, g, kit.dry); hit(g.gain, t, level * l, 0.001, d);
+      }
+      const g = gain(kit); chain(noise(kit, t, 0.05), filter(kit, 'bandpass', 760 * pitch, 1.6), g, kit.dry); hit(g.gain, t, level * 0.7, 0.001, 0.035);
+    },
+
+    // A beast: a growl torn up by its own flutter, opening like a throat and closing again.
+    roar(kit, t, { level = 1, pitch = 1 } = {}) {
+      const dur = 1.5, g = gain(kit), throat = filter(kit, 'bandpass', 380 * pitch, 1.1), chest = filter(kit, 'lowpass', 520 * pitch, 0.8), torn = gain(kit, 0.62);
+      for (const [f, l] of [[74, 0.5], [111.7, 0.34], [149, 0.2]]) {
+        const o = tone(kit, t, dur, 'sawtooth', f * pitch * 0.8), v = gain(kit, l);
+        o.frequency.linearRampToValueAtTime(f * pitch * 1.35, t + 0.3); o.frequency.exponentialRampToValueAtTime(f * pitch * 0.62, t + dur);
+        chain(o, v, torn);
+      }
+      chain(noise(kit, t, dur), gain(kit, 0.5), torn); chain(noise(kit, t, dur, kit.brown), gain(kit, 0.9), torn);
+      const flutter = tone(kit, t, dur, 'square', 31 * pitch), depth = gain(kit, 0.36); flutter.frequency.linearRampToValueAtTime(19 * pitch, t + dur); chain(flutter, depth, torn.gain);
+      throat.frequency.setValueAtTime(300 * pitch, t); throat.frequency.exponentialRampToValueAtTime(1150 * pitch, t + 0.34); throat.frequency.exponentialRampToValueAtTime(260 * pitch, t + dur);
+      const a = gain(kit, 1.5); torn.connect(throat); torn.connect(chest); chain(throat, a, g); chest.connect(g); g.connect(kit.dry);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(level * 0.85, t + 0.12); g.gain.setValueAtTime(level * 0.85, t + 0.55); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      S.drum(kit, t, { level: 0.8 * level, pitch: 46 * pitch });
+    },
+
+    // Water heaving up out of nothing, and then bursting on the glass.
+    surge(kit, t) {
+      const lo = filter(kit, 'lowpass', 200, 0.6), g = gain(kit); lo.frequency.setValueAtTime(160, t); lo.frequency.exponentialRampToValueAtTime(2600, t + 0.75); lo.frequency.exponentialRampToValueAtTime(500, t + 1.7);
+      chain(noise(kit, t, 1.8), lo, g, kit.dry); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.8, t + 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.7);
+      S.drum(kit, t, { level: 0.9, pitch: 50 }); for (let i = 0; i < 14; i++) S.drop(kit, t + 0.1 + i * rnd(0.05, 0.09), { level: 0.13 });
+    },
+    splash(kit, t) {
+      const f = filter(kit, 'bandpass', 900, 0.4), g = gain(kit); f.frequency.setValueAtTime(3600, t); f.frequency.exponentialRampToValueAtTime(520, t + 0.9);
+      chain(noise(kit, t, 1.4), f, g, kit.dry); hit(g.gain, t, 1.5, 0.004, 1.2);
+      const b = gain(kit), bf = filter(kit, 'lowpass', 700, 0.5); chain(noise(kit, t, 1, kit.brown), bf, b, kit.dry); hit(b.gain, t, 1.2, 0.004, 0.8);
+      S.drum(kit, t, { level: 1, pitch: 48 }); for (let i = 0; i < 16; i++) S.drop(kit, t + 0.35 + i * rnd(0.06, 0.13), { level: 0.16 * (1 - i / 20) });
+    },
+    // One bubble: a tone that jumps up as it closes.
+    drop(kit, t, { level = 0.2 } = {}) {
+      const f = rnd(420, 1500), o = tone(kit, t, 0.09, 'sine', f), g = gain(kit), p = pan(kit, rnd(-0.8, 0.8)); o.frequency.exponentialRampToValueAtTime(f * rnd(1.6, 2.3), t + 0.06);
+      chain(o, g, p, kit.dry); hit(g.gain, t, level, 0.004, 0.07);
+    },
+
+    // The eyes open: a thin blade of sound over a drop into silence. deep: 0..2 changes the pitch.
+    eyes(kit, t, { deep = 0 } = {}) {
+      const k = [1, 0.84, 0.5][deep] || 1;
+      for (const [f, l, d] of [[1245, 0.14, 1.3], [1661, 0.1, 1.1], [2489, 0.08, 0.9], [3730, 0.05, 0.7], [4978, 0.03, 0.5]]) { const o = tone(kit, t, d, 'sine', f * k), g = gain(kit); chain(o, g, kit.dry); lfo(kit, t, o.frequency, f * 0.004, 6.5).stop(t + d + 0.1); hit(g.gain, t + 0.02, l, 0.006, d); }
+      const o = tone(kit, t, 0.9, 'sine', 210 * k), g = gain(kit); o.frequency.exponentialRampToValueAtTime(38, t + 0.8); chain(o, g, kit.dry); hit(g.gain, t, 0.8, 0.01, 0.85);
+      S.whoosh(kit, t, { from: 5200, to: 420, dur: 0.3, level: 0.5 });
+      for (const at of [0.42, 0.62, 1.25, 1.45]) S.drum(kit, t + at, { level: 0.42, pitch: 50 }); // a heartbeat
+    },
+
     // A plucked string for good news in the trainer.
     pluck(kit, t, { freq = 440, level = 0.3 } = {}) {
       for (const [m, l] of [[1, 1], [2, 0.45], [3, 0.22], [4.1, 0.1]]) {
@@ -194,7 +246,7 @@
     const n = kit.ac.createBufferSource(); n.buffer = kit.brown; n.loop = true; n.playbackRate.value = rate;
     const g = gain(kit, depth); chain(n, g, param); n.start(t, Math.random() * 2); return n;
   }
-  function lfo(kit, t, param, depth, freq, type = 'sine') {
+  function lfo(kit, t, param, depth, freq, type = 'sine') { // returns the oscillator, so it can be stopped
     const o = kit.ac.createOscillator(); o.type = type; o.frequency.value = freq;
     const g = gain(kit, depth); chain(o, g, param); o.start(t); return o;
   }
@@ -246,6 +298,22 @@
           c.type = 'triangle'; c.frequency.setValueAtTime(base, at); c.frequency.exponentialRampToValueAtTime(base * rnd(1.25, 1.7), at + d * 0.5); c.frequency.exponentialRampToValueAtTime(base * 0.8, at + d);
           chain(c, v, p, out); hit(v.gain, at, rnd(0.16, 0.42), 0.003, d); c.start(at); c.stop(at + d + 0.03);
         } } };
+    },
+
+    // Boiling chakra: a low growl with bubbles bursting in it.
+    cloak(kit, t, out) {
+      const a = kit.ac.createOscillator(), b = kit.ac.createOscillator(), n = loopNoise(kit, t, kit.brown), f = filter(kit, 'lowpass', 340, 2.2), g = gain(kit, 0.34), nf = filter(kit, 'bandpass', 620, 0.5), ng = gain(kit, 0.75);
+      a.type = b.type = 'sawtooth'; a.frequency.value = 55; b.frequency.value = 55.7; a.connect(f); b.connect(f); chain(f, g, out); chain(n, nf, ng, out); a.start(t); b.start(t);
+      return { nodes: [a, b, n, lfo(kit, t, g.gain, 0.12, 7.3), wobble(kit, t, f.frequency, 260, 0.004), wobble(kit, t, ng.gain, 0.6, 0.005)],
+        grain: { every: [0.03, 0.12], play: (k, at) => { const q = rnd(110, 330), o = tone(k, at, 0.08, 'sine', q), v = gain(k), p = pan(k, rnd(-0.6, 0.6)); o.frequency.exponentialRampToValueAtTime(q * 2.2, at + 0.05); chain(o, v, p, out); hit(v.gain, at, rnd(0.08, 0.3), 0.006, 0.06); } } };
+    },
+
+    // A river pouring past, close by.
+    water(kit, t, out) {
+      const a = loopNoise(kit, t, kit.white), b = loopNoise(kit, t, kit.brown), af = filter(kit, 'bandpass', 1100, 0.5), bf = filter(kit, 'lowpass', 600, 0.6), ag = gain(kit, 0.34), bg = gain(kit, 0.9);
+      chain(a, af, ag, out); chain(b, bf, bg, out);
+      return { nodes: [a, b, lfo(kit, t, af.frequency, 520, 0.85), lfo(kit, t, ag.gain, 0.12, 0.85), wobble(kit, t, af.frequency, 500, 0.004)],
+        grain: { every: [0.03, 0.1], play: (k, at) => { const q = rnd(500, 1700), o = tone(k, at, 0.07, 'sine', q), v = gain(k), p = pan(k, rnd(-0.8, 0.8)); o.frequency.exponentialRampToValueAtTime(q * rnd(1.5, 2.2), at + 0.05); chain(o, v, p, out); hit(v.gain, at, rnd(0.04, 0.16), 0.004, 0.055); } } };
     },
 
     /* Places you can teleport to */
@@ -309,6 +377,8 @@
       if (!this.kit) {
         try { this.kit = makeKit(new AC({ latencyHint: 'interactive' })); } catch (e) { return; }
         this.kit.out.gain.value = this.muted ? 0 : 1;
+        // Without this an iPhone stays silent whenever its ring switch is off.
+        try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* not there yet */ }
       }
       if (this.kit.ac.state !== 'running') this.kit.ac.resume().catch(() => {});
     }
