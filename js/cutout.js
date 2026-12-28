@@ -381,9 +381,42 @@
     }
     get better() { return this.stencil((near, doubt) => near && !doubt); }
 
+    glance(src) { // a very small copy
+      const { x, w, h } = this.probe;
+      x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0, w, h);
+      return x.getImageData(0, 0, w, h).data;
+    }
+
+    // Nobody in view: did they leave, or did the person model lose them for a moment? If
+    // they left, the place where their head was looks different now. Otherwise it hardly
+    // changes from one look to the next, and they must not be learned as part of the room.
+    lost(frame, matte, now) {
+      const { w, h } = this.probe, view = this.glance(frame), was = this.view;
+      this.view = view;
+      const change = (a, b, shift) => { // average over the head, `shift` cells to the side
+        let sum = 0, n = 0;
+        for (const i of this.head) {
+          const q = i % w + shift, j = (i + shift) * 4, k = i * 4;
+          if (q >= 0 && q < w) { n++; sum += Math.max(Math.abs(a[j] - b[k]), Math.abs(a[j + 1] - b[k + 1]), Math.abs(a[j + 2] - b[k + 2])); }
+        }
+        return n ? sum / n : 255;
+      };
+      if (matte.area >= 0.015) {
+        const m = this.glance(matte.canvas), neck = Math.floor(h * (0.4 + 0.6 * matte.box.top));
+        this.head = []; for (let i = 0; i < w * neck; i++) if (m[i * 4 + 3] > 230) this.head.push(i);
+        this.contrast = Math.min(change(view, view, -8), change(view, view, 8)); // how much they stand out
+        this.still = this.head.length > 4; this.gone = 0;
+        return false;
+      }
+      this.gone = this.gone || now;
+      if (this.still) this.still = now - this.gone < 4000 && Math.min(...[-2, -1, 0, 1, 2].map(s => change(view, was, s))) < this.contrast / 2;
+      return this.still;
+    }
+
     // Adds whatever is visible around the person in this frame.
     learn(frame, matte) {
       this.resize(frame.width, frame.height);
+      if (this.lost(frame, matte, performance.now())) return;
       const { x, w, h, c } = this.seen, p = this.plate.x;
       x.globalCompositeOperation = 'copy'; x.drawImage(frame, 0, 0);
       // Rub out the person with a wide margin, so their edges never stain the wall. While
@@ -412,9 +445,7 @@
     // Compares what is seen now with what is remembered: measures how much is
     // known, follows the camera's exposure, and notices when the camera moved.
     compare() {
-      const { x, w, h } = this.probe;
-      const read = src => { x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0, w, h); return x.getImageData(0, 0, w, h).data; };
-      const p = read(this.plate.c), s = read(this.seen.c), ratio = [[], [], []];
+      const { w, h } = this.probe, p = this.glance(this.plate.c), s = this.glance(this.seen.c), ratio = [[], [], []];
       let full = 0, n = 0, off = 0;
       for (let i = 0; i < p.length; i += 4) {
         if (p[i + 3] > 200 || s[i + 3] > 200) full++;
