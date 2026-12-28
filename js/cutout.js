@@ -23,7 +23,7 @@
   /* ------------------------------------------------------------------ *
    *  Matte
    * ------------------------------------------------------------------ */
-  const SURELY = 0.93;
+  const SURELY = 0.93, SIDES = [[-1, 0], [1, 0], [0, -1], [0, 1]];
   class Matte {
     constructor() { this.ready = false; }
 
@@ -85,8 +85,8 @@
 
     // The model often takes a lamp or a shelf beside you for a part of you. Where the
     // picture still matches the empty room it is the room, unless the model is certain:
-    // your shirt may be the colour of the wall. Even then a small patch on the outline
-    // that matches perfectly goes.
+    // your shirt may be the colour of the wall. Even then a small matching patch on the
+    // outline goes if it has a pattern, or stands out from the part of you next to it.
     withoutRoom(values, w, h, bare) {
       const n = w * h;
       if (!this.trimmed || this.trimmed.length !== n) { this.trimmed = new Float32Array(n); this.seen = new Uint8Array(n); this.line = new Int32Array(n); }
@@ -99,17 +99,24 @@
         for (let b = Math.max(0, y - 1); b <= Math.min(h - 1, y + 1); b++) for (let a = Math.max(0, x - 1); a <= Math.min(w - 1, x + 1); a++) near += bare[b * w + a] ? 1 : 0;
         if (near >= 6) out[i] = 0;
       }
+      const { now } = bare, apart = (a, b) => Math.max(Math.abs(now[a * 4] - now[b * 4]), Math.abs(now[a * 4 + 1] - now[b * 4 + 1]), Math.abs(now[a * 4 + 2] - now[b * 4 + 2]));
       for (let i = 0; i < n; i++) {
         if (seen[i] || bare[i] < 2 || out[i] < 0.5) continue;
-        let a = 0, b = 1, open = false; line[0] = i; seen[i] = 1;
+        let a = 0, b = 1, open = false, pattern = 0, sides = 0, step = 0; line[0] = i; seen[i] = 1;
         while (a < b) {
-          const c = line[a++], x = c % w;
-          for (const d of [x > 0 ? c - 1 : -1, x < w - 1 ? c + 1 : -1, c - w, c + w]) {
-            if (d < 0 || d >= n) continue;
-            if (out[d] < 0.5) open = true; else if (!seen[d] && bare[d] === 2) { seen[d] = 1; line[b++] = d; }
+          const c = line[a++], x = c % w, y = (c / w) | 0;
+          pattern = Math.max(pattern, apart(i, c));
+          for (const [dx, dy] of SIDES) {
+            const u = x + dx, v = y + dy, d = v * w + u;
+            if (u < 0 || v < 0 || u >= w || v >= h) continue;
+            if (out[d] < 0.5) open = true;
+            else if (bare[d] < 2) { // you are next to it: compare the two, a little apart
+              const p = x + 3 * dx, q = y + 3 * dy;
+              if (p >= 0 && q >= 0 && p < w && q < h && out[q * w + p] >= 0.5) { sides++; step += apart(c, q * w + p); }
+            } else if (!seen[d]) { seen[d] = 1; line[b++] = d; }
           }
         }
-        if (open && b >= 12 && b < 0.04 * area) for (let k = 0; k < b; k++) out[line[k]] = 0;
+        if (open && b >= 12 && b < 0.04 * area && (pattern > 30 || step > 36 * Math.max(4, sides))) for (let k = 0; k < b; k++) out[line[k]] = 0;
       }
       return out;
     }
@@ -324,38 +331,81 @@
    *  Room
    * ------------------------------------------------------------------ */
   class Room {
-    constructor() { this.known = 0; this.size = ''; }
+    constructor() { this.known = 0; this.size = ''; this.alone = 0; }
 
     resize(w, h) {
       if (this.size === w + 'x' + h) return;
       this.size = w + 'x' + h;
-      const old = this.plate, known = this.known;
+      const old = this.plate, known = this.known, doubt = this.doubt;
       for (const n of ['plate', 'seen', 'full', 'patch']) this[n] = makeCanvas(w, h);
+      const grid = (this.grid = makeCanvas(Math.round(64 * Math.min(1, w / h)), Math.round(64 * Math.min(1, h / w)), { willReadFrequently: true }));
+      grid.image = grid.x.createImageData(grid.w, grid.h);
+      for (const n of ['doubt', 'near', 'row']) this[n] = new Uint8Array(grid.w * grid.h);
       this.steps = [];
       for (const k of [2, 4, 8]) this.steps.push(makeCanvas(Math.ceil(w / k), Math.ceil(h / k)));
       this.probe = makeCanvas(32, 18, { willReadFrequently: true });
       this.guess = makeCanvas(160, 90, { willReadFrequently: true });
       this.forget();
-      if (old && Math.abs(old.w / old.h - w / h) < 0.02) { this.plate.x.drawImage(old.c, 0, 0, w, h); this.known = known; }
+      if (old && Math.abs(old.w / old.h - w / h) < 0.02) {
+        this.plate.x.drawImage(old.c, 0, 0, w, h); this.known = known;
+        if (doubt.length === this.doubt.length) this.doubt.set(doubt);
+      }
     }
-    forget() { if (this.plate) this.plate.x.clearRect(0, 0, this.plate.w, this.plate.h); this.known = 0; this.stale = this.miniOld = true; this.odd = 0; }
+    forget() {
+      if (this.plate) { this.plate.x.clearRect(0, 0, this.plate.w, this.plate.h); this.doubt.fill(1); }
+      this.known = 0; this.stale = this.miniOld = true; this.odd = 0;
+    }
 
     // The person's silhouette grown by `m` pixels, used as a stamp.
     static stamp(x, matte, w, h, m) {
       for (const [dx, dy] of [[0, 0], [m, 0], [-m, 0], [0, m], [0, -m], [m, m], [-m, m], [m, -m], [-m, -m]]) x.drawImage(matte.canvas, dx, dy, w, h);
     }
 
+    // Your shadow, and thin things that the outline misses, stay close to you. So what was
+    // seen of the room while you were well away from it beats what is seen there now.
+    // On a coarse grid, `near` marks what is close to you now and `doubt` what was never
+    // seen without you close by.
+    around(matte) {
+      const { near, row, grid: { x, w, h } } = this, n = near.length, r = Math.round(0.12 * w);
+      x.globalCompositeOperation = 'copy'; x.drawImage(matte.canvas, 0, 0, w, h);
+      const d = x.getImageData(0, 0, w, h).data;
+      row.fill(0); near.fill(0);
+      for (let i = 0; i < n; i++) if (d[i * 4 + 3] > 90) row.fill(1, i - Math.min(r, i % w), i + Math.min(r, w - 1 - i % w) + 1);
+      for (let i = 0; i < n; i++) if (row[i]) for (let j = Math.max(i % w, i - r * w); j <= i + r * w && j < n; j += w) near[j] = 1;
+    }
+    stencil(on) {
+      const { near, doubt, grid: { x, c, image } } = this;
+      for (let i = 0; i < near.length; i++) image.data[i * 4 + 3] = on(near[i], doubt[i]) ? 255 : 0;
+      x.putImageData(image, 0, 0);
+      return c;
+    }
+    get better() { return this.stencil((near, doubt) => near && !doubt); }
+
     // Adds whatever is visible around the person in this frame.
     learn(frame, matte) {
       this.resize(frame.width, frame.height);
       const { x, w, h, c } = this.seen, p = this.plate.x;
       x.globalCompositeOperation = 'copy'; x.drawImage(frame, 0, 0);
-      // Rub out the person with a wide margin, so their edges never stain the wall.
-      x.globalCompositeOperation = 'destination-out'; Room.stamp(x, matte, w, h, w * 0.022);
+      // Rub out the person with a wide margin, so their edges never stain the wall. While
+      // nobody is there, whatever still passes for a person is a lamp or a poster.
+      this.alone = matte.area < 0.015 ? this.alone + 1 : 0;
+      x.globalCompositeOperation = 'destination-out'; if (this.alone < 3) Room.stamp(x, matte, w, h, w * 0.022);
       x.globalCompositeOperation = 'source-over';
       if (!this.compare()) return;
       p.globalCompositeOperation = 'destination-over'; p.drawImage(c, 0, 0); // new parts count at once
-      p.globalCompositeOperation = 'source-over'; p.globalAlpha = 0.34; p.drawImage(c, 0, 0); p.globalAlpha = 1; // the rest follows gently
+      p.globalCompositeOperation = 'source-over';
+
+      // So does the first good look at a part that was in doubt.
+      const { doubt, near, patch: { x: t, c: good } } = this;
+      this.around(matte);
+      t.globalCompositeOperation = 'copy'; t.drawImage(this.stencil((near, doubt) => doubt && !near), 0, 0, w, h);
+      t.globalCompositeOperation = 'source-in'; t.drawImage(c, 0, 0);
+      p.drawImage(good, 0, 0);
+      for (let i = 0; i < near.length; i++) if (!near[i]) doubt[i] = 0;
+
+      // The rest follows gently, except close to you where a better look is known.
+      x.globalCompositeOperation = 'destination-out'; x.drawImage(this.better, 0, 0, w, h); x.globalCompositeOperation = 'source-over';
+      p.globalAlpha = 0.34; p.drawImage(c, 0, 0); p.globalAlpha = 1;
       this.stale = this.miniOld = true;
     }
 
@@ -393,8 +443,8 @@
     }
 
     // Marks the cells of a small picture that look like the empty room, after allowing
-    // for a change in the camera's exposure: 1 much alike, 2 the same. Null while too
-    // little is known.
+    // for a change in the camera's exposure: 1 much alike, 2 the same. `now` holds the
+    // picture's colours. Null while too little is known.
     bare(small, matte) {
       if (this.known < 0.3 || !matte.ready) return null;
       const { c, x, w, h } = small, n = w * h, now = x.getImageData(0, 0, w, h).data;
@@ -409,6 +459,7 @@
         const off = Math.max(Math.abs(was[j] * gain[0] - now[j]), Math.abs(was[j + 1] * gain[1] - now[j + 1]), Math.abs(was[j + 2] * gain[2] - now[j + 2]));
         out[i] = was[j + 3] < 240 || off > 13 ? 0 : off > 6 ? 1 : 2;
       }
+      out.now = now;
       return out;
     }
 
@@ -475,6 +526,7 @@
       x.drawImage(frame, 0, 0, W, H);
       t.globalCompositeOperation = 'copy'; t.drawImage(matte.canvas, 0, 0, w, h);
       t.globalCompositeOperation = 'source-over'; Room.stamp(t, matte, w, h, w * 0.014);
+      this.around(matte); t.drawImage(this.better, 0, 0, w, h);
       t.globalCompositeOperation = 'source-in'; t.drawImage(this.picture, 0, 0);
       x.drawImage(c, 0, 0, W, H);
     }
