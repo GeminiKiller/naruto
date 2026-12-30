@@ -76,7 +76,7 @@
   }
 
   class Vision {
-    constructor() { this.fast = hasFastGraphics(); this.cost = { hands: 0, close: 0, people: 0, eyes: 0 }; this.stamp = 0; this.zoom = canvas(448, 448); this.square = canvas(256, 256); this.upright = false; this.builds = 0; }
+    constructor() { this.fast = hasFastGraphics(); this.cost = { hands: 0, close: 0, people: 0, eyes: 0 }; this.stamp = 0; this.zoom = canvas(448, 448); this.square = canvas(256, 256); this.blank = canvas(64, 36); this.upright = false; this.builds = 0; }
 
     // onProgress(0..1). Safe to call again, during a load or after a failure.
     load(onProgress) {
@@ -125,9 +125,10 @@
       const look = () => this.people(small, card);
       const near = found => found.some(({ lm }) => Math.hypot(lm[9].x * 640 - CARD.hand.x, lm[9].y * 360 - CARD.hand.y) < 90);
       const hand = near(this.hands(card)); await wait(0);
-      const close = near(this.closer(card, { x: CARD.hand.x / 360, y: CARD.hand.y / 360, side: 0.8 })); await wait(0);
+      const close = near(this.closer(card, { x: CARD.hand.x / 360, y: CARD.hand.y / 360, side: 2.6 })); await wait(0);
       const mask = look(), at = ([x, y]) => mask[Math.round(y * 0.4) * 256 + Math.round(x * 0.4)]; await wait(0);
       this.sane = (hand || close) && at(CARD.head) > 0.5 && at(CARD.chest) > 0.5 && CARD.wall.every(p => at(p) < 0.5);
+      this.canCheck = close; // whether a closer look knows a hand when it sees one
       this.cost = { hands: 0, close: 0, people: 0, eyes: this.cost.eyes };
       this.hands(card); look(); await wait(0);
       this.pace = this.cost.hands + this.cost.people;
@@ -189,6 +190,9 @@
         return this.unpack(this.handModel.detectForVideo(canvas, this.stamp));
       });
     }
+    // The model follows two hands at most, and only searches while it has fewer. An empty
+    // picture makes it let go, so that something that is no hand cannot keep a real one out.
+    letGo() { this.hands(this.blank); }
     unpack(r) { return r.landmarks.map((lm, i) => ({ lm, world: r.worldLandmarks[i], side: r.handedness[i][0].categoryName === 'Left' ? 'R' : 'L', score: r.handedness[i][0].score })); }
 
     // The model shrinks the whole picture to 192 pixels, so it misses small hands and
@@ -230,13 +234,16 @@
     }
 
     // Both eyes, or null: { x, y, r } of the iris and the outline of the lids, in frame heights.
+    // The list also has the `mouth`.
     eyes(canvas) {
       return this.timed('eyes', () => {
         this.stamp = Math.max(this.stamp + 1, performance.now());
         const face = this.faceModel.detectForVideo(canvas, this.stamp).faceLandmarks[0], aspect = canvas.width / canvas.height;
         if (!face || face.length < 478) return null;
         const p = i => ({ x: face[i].x * aspect, y: face[i].y });
-        return EYES.map(({ lid, iris }) => { const [c, ...rim] = iris.map(p); return { x: c.x, y: c.y, r: rim.reduce((t, q) => t + Math.hypot(q.x - c.x, q.y - c.y), 0) / rim.length, lid: lid.map(p) }; });
+        const eyes = EYES.map(({ lid, iris }) => { const [c, ...rim] = iris.map(p); return { x: c.x, y: c.y, r: rim.reduce((t, q) => t + Math.hypot(q.x - c.x, q.y - c.y), 0) / rim.length, lid: lid.map(p) }; });
+        eyes.mouth = { x: (p(13).x + p(14).x) / 2, y: (p(13).y + p(14).y) / 2 };
+        return eyes;
       });
     }
   }
