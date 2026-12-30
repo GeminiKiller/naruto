@@ -88,12 +88,18 @@
   // how the hands were touching when one of them disappeared.
   class HandTracker {
     constructor() { this.reset(); }
-    reset() { this.tracks = []; this.merged = null; this.mergedAt = 0; this.seenAt = 0; this.crossed = false; }
+    reset() { this.tracks = []; this.merged = null; this.mergedAt = 0; this.seenAt = 0; this.crossed = this.tips = false; this.twinsAt = 0; }
 
-    // Returns { hands, merged }, where merged is null, 'together' or 'crossed'.
+    // Returns { hands, merged }, where merged is null, 'together', 'crossed' or 'tips'.
     update(raws, aspect, now) {
-      const seen = raws.map(r => readHand(r, aspect));
       const before = this.tracks.filter(t => now - t.at < 260);
+      let seen = raws.map(r => readHand(r, aspect));
+      // While a hand moves fast, the model can report it twice for a moment. Two fingers up
+      // would then pass for two hands held together.
+      if (seen.length === 2 && before.length < 2 && twice(...seen)) {
+        this.twinsAt = this.twinsAt || now;
+        if (now - this.twinsAt < 200) seen = [seen[0].score >= seen[1].score ? seen[0] : seen[1]];
+      } else this.twinsAt = 0;
 
       const pairs = [];
       for (const h of seen) for (const t of this.tracks) {
@@ -115,9 +121,10 @@
 
       if (seen.length === 2) {
         this.merged = null;
+        this.tips = isTips(seen[0], seen[1]);
         this.crossed = isCross(seen[0], seen[1]);
-      } else if (seen.length === 1 && before.length === 2 && touching(before[0].hand, before[1].hand)) {
-        this.merged = this.crossed ? 'crossed' : 'together';
+      } else if (seen.length === 1 && before.length === 2 && (this.tips || touching(before[0].hand, before[1].hand))) {
+        this.merged = this.tips ? 'tips' : this.crossed ? 'crossed' : 'together';
         this.mergedAt = now;
       } else if (now - this.seenAt > 300 || now - this.mergedAt > 6000) {
         this.merged = null;
@@ -138,6 +145,7 @@
     }
   }
   const touching = (a, b) => dist(a.palm, b.palm) < 1.05 * (a.size + b.size);
+  const twice = (a, b) => a.side === b.side && dist(a.palm, b.palm) < 0.42 * (a.size + b.size);
 
   /* ------------------------------------------------------------------ *
    *  Built-in seals (no training needed)
@@ -159,9 +167,26 @@
   const pointsUp = h => tilt(h) < 40;
   const pointsSideways = h => tilt(h) > 58 && tilt(h) < 122;
 
+  // Which way the first two fingers lean: 0 = up, 90 = to the right, -90 = to the left.
+  const slant = h => { const tip = mid(h.p[8], h.p[12]); return Math.atan2(tip.x - h.p[0].x, h.p[0].y - tip.y) * 180 / Math.PI; };
+
+  // Two hands apart, two fingers each, leaning in like a roof until the tips meet: the fire
+  // sign. In the clone seal the fingers also touch, but there one hand points up and the
+  // other sideways, or they pass each other and cross further down.
+  function isTips(a, b) {
+    const [l, r] = a.palm.x < b.palm.x ? [a, b] : [b, a], s = (l.size + r.size) / 2, lean = [slant(l), -slant(r)];
+    // Hands cut off by the edge of the picture often read as open. That is fine as long as
+    // they lean in this much: two open palms never do.
+    const fingers = h => raised(h) || (Math.min(...lean) > 30 && Math.min(h.reach[0], h.reach[1]) > 1.15);
+    if (!fingers(l) || !fingers(r) || Math.min(...lean) < 12 || Math.max(...lean) > 115 || Math.abs(lean[0] - lean[1]) > 45) return false;
+    const ends = h => (h.pose === 'one' ? [h.p[5], h.p[8]] : [mid(h.p[5], h.p[9]), mid(h.p[8], h.p[12])]), [lk, lt] = ends(l), [rk, rt] = ends(r);
+    const tips = dist(lt, rt) / s;
+    return tips < 1.6 && tips < dist(lk, rk) / s - 0.35 && (lt.x - rt.x) / s < 0.3;
+  }
+
   // Two raised hands whose fingers cross: the clone seal.
   function isCross(a, b) {
-    if (!raised(a) || !raised(b)) return false;
+    if (!raised(a) || !raised(b) || isTips(a, b)) return false;
     const angle = angleBetween(a.dir, b.dir);
     return angle > 45 && angle < 135 && segmentGap(a.knuckle, a.tip, b.knuckle, b.tip) < 0.3 * (a.size + b.size);
   }
@@ -191,8 +216,10 @@
     if (hands.length === 2) {
       const s = (a.size + b.size) / 2;
       const apart = dist(a.palm, b.palm) / s;
+      if (isTips(a, b)) { out.seal = 'fire'; return out; }
       if (isCross(a, b)) out.seal = 'clone';
       else if (raised(a) && raised(b) && angleBetween(a.dir, b.dir) < 38 && pointsUp(a) && pointsUp(b) && apart < 2.8) out.seal = 'fire';
+      else if (a.pose === 'two' && b.pose === 'two') out.seal = null; // on the way to one of those
       else if (apart > 2.4) {
         // A fist is also what a resting hand looks like, so any other sign beats it.
         const signs = hands.map(sign), clear = signs.filter(n => n && n !== 'cloak');
@@ -203,7 +230,8 @@
       // Hands that touch often merge into one. Two fingers held flat across the chest
       // are the clone seal even when the upright hand behind them was missed.
       if (merged) {
-        if (raised(a) && merged === 'crossed') out.seal = 'clone';
+        if (merged === 'tips') out.seal = a.reach[0] > 1.1 && Math.abs(slant(a)) > 12 && Math.abs(slant(a)) < 115 ? 'fire' : null;
+        else if (raised(a) && merged === 'crossed') out.seal = 'clone';
         else if (raised(a)) out.seal = pointsSideways(a) && a.pose === 'two' ? 'clone' : pointsUp(a) ? 'fire' : null;
       } else {
         out.seal = a.pose === 'two' && a.laced && pointsUp(a) ? 'fire' : sign(a);
@@ -404,6 +432,6 @@
     return out;
   }
 
-  NJ.seals = { readHand, readSeal, sign, power, sampleFrom, sampleGap, HandTracker, SealHold, SealBook, ZODIAC, clamp, dist };
+  NJ.seals = { readHand, readSeal, sign, power, isTips, sampleFrom, sampleGap, HandTracker, SealHold, SealBook, ZODIAC, clamp, dist };
   if (typeof module !== 'undefined' && module.exports) module.exports = NJ.seals;
 })(typeof window !== 'undefined' ? window : globalThis);

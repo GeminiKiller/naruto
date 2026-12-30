@@ -298,7 +298,7 @@
   }
   float fbm(vec3 p){ float v = 0., a = .5; for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= .5; } return v / .9375; }`;
   const FIRE_FRAG = `${NOISE}
-  uniform vec2 uMouth, uBall; uniform float uAspect, uR, uT, uFade, uGo;
+  uniform vec2 uMouth, uBall; uniform float uAspect, uR, uT, uFade, uGo, uHead;
 
   void main(){
     vec2 p = vec2(uv.x * uAspect, uv.y), b = (p - uBall) / uR;
@@ -310,12 +310,15 @@
     float inner = fbm(vec3(roll + fbm(vec3(roll * .8, uT * .6)) * 1.6, uT * .8));
     float n = mix(inner, edge, .25 + .5 * smoothstep(.3, .95, r));
     float up = smoothstep(.2, -1., b.y);
-    float ball = 1. - r * mix(1., .78, up) + (n - .5) * (1.0 + .6 * up);
+    float ball = 1. - r * mix(1., .78, up) + (n - .5) * (1.0 + .6 * up) - .45 * smoothstep(1.2, 1.65, r);
+    // They part around the face, so that you can see yourself breathe them.
+    vec2 g = (p - uMouth + vec2(0., .52 * uHead)) / (uHead * vec2(.56, .62));
+    ball -= 1.4 * (1. - smoothstep(.72, 1.28, length(g) + (n - .5) * .5));
 
     // The breath that feeds it, widening from the mouth.
     vec2 ax = uBall - uMouth; float len = max(length(ax), .02); ax /= len;
     vec2 q = p - uMouth; float s = dot(q, ax), c = dot(q, vec2(-ax.y, ax.x));
-    float w = mix(.012, uR * .8, pow(clamp(s / len, 0., 1.), 1.1));
+    float w = mix(.06 * uHead, uR * .8, pow(clamp(s / len, 0., 1.), 1.1));
     float m = fbm(vec3(c / w * 1.3, s * 9. - uT * 8., uT));
     float jet = ((1. - abs(c) / w) * .62 + (m - .5) * 1.1) * step(0., s) * step(s, len) * uGo;
 
@@ -379,7 +382,7 @@
     constructor(show, w) {
       this.t = 0; this.fade = 0; this.embers = [];
       const m = w.matte.mouth || { x: 0.5, y: 0.45, head: 0.3 };
-      this.mx = m.x; this.my = m.y;
+      this.lips = w.lips || { x: 0, y: 0 }; this.mx = m.x + this.lips.x; this.my = m.y + this.lips.y; this.head = m.head;
       show.sound.play('ignite'); show.sound.loop('fire', { level: 0.75, fade: 0.25 });
       show.focus(m.x, m.y + 0.25, 0.45, '#2a0505'); show.shake(0.6);
       show.say('ゴォォォ', show.clearSpot(m.x), 0.36, 0.13, '#ff3b1f', { tilt: 0.06, life: 1.9, wait: 0.35, column: true });
@@ -387,7 +390,7 @@
     end() { this.over = true; }
     update(dt, show, w) {
       this.t += dt;
-      const m = w.matte.mouth; if (m) { const k = 1 - Math.exp(-dt / 0.09); this.mx += (m.x - this.mx) * k; this.my += (m.y - this.my) * k; }
+      const m = w.matte.mouth; if (m) { const k = 1 - Math.exp(-dt / 0.09); this.mx += (m.x + this.lips.x - this.mx) * k; this.my += (m.y + this.lips.y - this.my) * k; this.head += (m.head - this.head) * k; }
       // Burns for as long as the seal is held, up to seven seconds.
       if (this.over || (this.t > 2.1 && !(w.held === 'fire' && this.t < 7))) { if (!this.fade) show.sound.stop('fire', 0.7); this.fade += dt / 0.8; }
       if (this.fade < 0.5) for (let i = 0; i < dt * 60; i++) this.embers.push({ x: this.mx * show.W + rnd(-0.5, 0.5) * show.U, y: show.H * rnd(0.55, 1.02), vx: rnd(-0.12, 0.12) * show.U, vy: -rnd(0.25, 0.8) * show.U, t: 0, life: rnd(0.5, 1.4), s: rnd(0.0016, 0.0045) * show.U });
@@ -399,12 +402,12 @@
     draw(x, show) {
       const { W, H, U } = show, { t } = this, grow = quick((t - 0.12) / 0.75), k = U / H;
       const beat = 1 + 0.03 * Math.sin(t * 21) + 0.02 * Math.sin(t * 34);
-      const by = Math.min(this.my + (0.05 + 0.42 * grow) * k, 1), r = (0.05 + 0.43 * grow) * k * beat;
+      const by = Math.min(this.my + (0.05 + 0.42 * grow) * k, 1.04), r = (0.05 + 0.43 * grow) * k * beat;
       const power = (1 - clamp(this.fade)) * clamp(t / 0.15);
       tone(x, W, H, this.mx * W, by * H, U * 1.35 * beat, [[0, [255, 205, 150]], [0.5, [236, 128, 86]], [1, [84, 34, 52]]], power);
       light(x, this.mx * W, by * H, U * 0.85 * beat, '255,120,40', 0.4 * power);
       const painter = show.painter('fire', FIRE_FRAG), mx = this.mx * W / H;
-      if (painter.gl) x.drawImage(painter.paint(W, H, { uMouth: [mx, this.my], uBall: [mx, by], uAspect: W / H, uR: r, uT: t * 1.15, uFade: this.fade, uGo: clamp(t / 0.1) * (1 - 0.35 * grow) }), 0, 0, W, H);
+      if (painter.gl) x.drawImage(painter.paint(W, H, { uMouth: [mx, this.my], uBall: [mx, by], uAspect: W / H, uR: r, uT: t * 1.15, uFade: this.fade, uGo: clamp(t / 0.1) * (1 - 0.35 * grow), uHead: this.head }), 0, 0, W, H);
       else for (let i = 0; i < 4; i++) light(x, this.mx * W + Math.sin(t * 9 + i * 2) * r * 0.2 * H, by * H + Math.cos(t * 7 + i) * r * 0.2 * H, r * H * (1.5 - i * 0.3), ['255,60,10', '255,120,20', '255,200,60', '255,250,200'][i], power);
       x.save(); x.globalCompositeOperation = 'lighter'; x.lineCap = 'round';
       for (const e of this.embers) { x.globalAlpha = clamp((e.life - e.t) * 3); x.strokeStyle = e.t < e.life * 0.5 ? '#ffd27a' : '#ff6a2a'; x.lineWidth = e.s; x.beginPath(); x.moveTo(e.x, e.y); x.lineTo(e.x - e.vx * 0.03, e.y - e.vy * 0.03); x.stroke(); }

@@ -24,7 +24,7 @@ Hold a sign until the ring around your hand is full.
 | Jutsu | Sign | What happens |
 |---|---|---|
 | **Shadow clone** 影分身の術 | Cross two fingers of each hand | Six clones of you appear and copy your moves a moment later |
-| **Great fireball** 豪火球の術 | Clasp both hands, index fingers up | You breathe fire for as long as you hold the sign, up to seven seconds |
+| **Great fireball** 豪火球の術 | Two fingers of each hand, leaning in until the tips touch | You breathe fire for as long as you hold the sign, up to seven seconds |
 | **Flying thunder god** 飛雷神の術 | Two fingers up | You vanish, your empty room stays behind, and you land in the next place |
 | **Rasengan** 螺旋丸 | Open palm, either hand | It spins in your hand, and grows if you hold it |
 | **Chidori** 千鳥 | Index and little finger up, the others folded | Lightning follows your hand |
@@ -34,7 +34,8 @@ Hold a sign until the ring around your hand is full.
 | **Substitution** 変わり身の術 | Thumbs up | You turn out to be a log. Move while it stands there, and you step out of the smoke somewhere else |
 
 The two signs that take both hands also have a version for one: **two fingers
-held sideways** for the clones, and **one finger up** for the fireball.
+held sideways** for the clones, and **one finger up** for the fireball. The old
+fireball sign, both hands clasped with the index fingers up, still works too.
 
 You can also click a jutsu, or use the keyboard:
 

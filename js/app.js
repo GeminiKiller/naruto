@@ -3,7 +3,7 @@
  */
 (function () {
   'use strict';
-  const { readSeal, readHand, sampleFrom, HandTracker, SealHold, SealBook, ZODIAC, clamp } = NJ.seals;
+  const { readSeal, readHand, sampleFrom, HandTracker, SealHold, SealBook, ZODIAC, clamp, dist } = NJ.seals;
   const { Matte, Cutout, Room, makeCanvas } = NJ.cutout;
   const PLACES = NJ.places.list;
   const $ = id => document.getElementById(id);
@@ -18,7 +18,7 @@
   // one may be holding the phone. done: what to say once it is cast.
   const JUTSU = {
     clone: { name: 'Shadow clone', short: 'Clones', kanji: '影分身の術', rgb: '255,122,26', how: 'Cross two fingers of each hand', one: 'two fingers, held sideways', done: '<b>Seven of you.</b> Move, and they follow a moment later.' },
-    fire: { name: 'Great fireball', short: 'Fireball', kanji: '豪火球の術', rgb: '240,52,43', how: 'Clasp both hands, index fingers up', one: 'one finger up', done: '<b>Hold the sign</b> and the fire keeps burning.' },
+    fire: { name: 'Great fireball', short: 'Fireball', kanji: '豪火球の術', rgb: '240,52,43', how: 'Two fingers each hand, tips touch', one: 'one finger up', done: '<b>Hold the sign</b> and the fire keeps burning.' },
     teleport: { name: 'Flying thunder god', short: 'Teleport', kanji: '飛雷神の術', rgb: '255,212,0', how: 'Two fingers up', one: 'two fingers up', done: '<b>Gone.</b> Stay in front of the camera.' },
     rasengan: { name: 'Rasengan', short: 'Rasengan', kanji: '螺旋丸', rgb: '31,164,255', how: 'Open palm', one: 'an open palm', done: '<b>Rasengan.</b> Keep your palm open and it grows.' },
     chidori: { name: 'Chidori', short: 'Chidori', kanji: '千鳥', rgb: '123,108,255', how: 'Index and little finger up', one: 'index and little finger up', done: '<b>Chidori.</b> Move your hand and the lightning follows.' },
@@ -59,7 +59,7 @@
   for (const v of [video, ...Object.values(show.clips).map(c => c.v)]) { v.className = 'feed'; v.setAttribute('aria-hidden', 'true'); $('view').after(v); }
   const frame = makeCanvas(1280, 720), small = makeCanvas(256, 144, { willReadFrequently: true });
   let running = false, starting = false, stream = null, hands = [], person = null, pending = null, visits = 0;
-  const world = { frame: frame.c, matte, room, person: null, palms: { L: null, R: null }, eyes: null, held: null, charge: 0, at: null, rgb: '255,255,255', fresh: false };
+  const world = { frame: frame.c, matte, room, person: null, palms: { L: null, R: null }, eyes: null, lips: null, held: null, charge: 0, at: null, rgb: '255,255,255', fresh: false };
 
   /* ------------------------------------------------------------------ *
    *  Starting up
@@ -241,7 +241,7 @@
     // device sits out the short teleport animation.
     if (fresh && (!show.trip || vision.cost.hands < 40) && now - handsAt >= Math.max(30, vision.cost.hands * 1.5)) {
       const dt = handsRan ? Math.min(0.36, (now - handsRan) / 1000) : 0.03; handsRan = now;
-      const aspect = frame.w / frame.h, seen = tracker.update(lookCloser(vision.hands(frame.c), aspect, now), aspect, now);
+      const aspect = frame.w / frame.h, seen = tracker.update(findHands(aspect, now), aspect, now);
       hands = seen.hands; think(seen, dt); handsAt = performance.now();
     }
 
@@ -274,6 +274,43 @@
   let learnedAt = 0, closeAt = 0, closeUntil = 0, misses = 0, missing = '';
   const CUTS = ['clone', 'teleport', 'dragon']; // these put things behind you
 
+  // The tracker sometimes takes a cheek, a chin or a fold in a shirt for a hand, and is as
+  // sure of it as of a real one. From closer up it knows better. So a hand that turns up gets
+  // a second look before it counts, and one in front of your face another every half second,
+  // because a hand that leaves can also leave the tracker stuck to what was behind it. On a
+  // slow device only the ones in front of your face are checked.
+  let trusted = [], doubted = [], letGoAt = 0, round = 0;
+  function realHands(raws, aspect, now) {
+    if (!vision.canCheck) return raws;
+    const { mouth: m, box } = matte, all = raws.map(raw => readHand(raw, aspect));
+    trusted = trusted.filter(k => now - k.at < (round - k.round < 2 ? 1500 : 400)); doubted = doubted.filter(k => now - k.at < 600);
+    const kept = raws.filter((raw, i) => {
+      const h = all[i], near = (list, r) => list.find(k => dist(k.palm, h.palm) < r * h.size), k = near(trusted, 1.2), d = near(doubted, 0.8);
+      const onFace = m && h.palm.y > box.top && h.palm.y < m.y + 0.72 * m.head && Math.abs(h.palm.x - m.x * aspect) < 0.8 * m.head;
+      // Hands that touch hide each other, and then a second look says little.
+      const alone = !all.some(o => o !== h && dist(o.palm, h.palm) < 2.4 * h.size);
+      if (k) { k.palm = h.palm; k.at = now; k.round = round; if (!onFace || !alone || now - k.sure < Math.max(500, vision.cost.close * 8)) return true; }
+      else if (!onFace && vision.cost.close > 60) { trusted.push({ palm: h.palm, at: now, round, sure: -1e9 }); return true; }
+      else if (d && now - d.at < Math.max(Math.min(250, 60 * d.times), vision.cost.close * 4)) return false; // look again soon, then less and less often
+      if (vision.closer(frame.c, { ...h.palm, side: 4.4 * h.size }).some(q => dist(readHand(q, aspect).palm, h.palm) < (alone ? 0.6 : 1.2) * h.size)) {
+        if (k) k.sure = now; else trusted.push({ palm: h.palm, at: now, round, sure: now });
+        doubted = doubted.filter(o => o !== d);
+        return true;
+      }
+      if (k && now - k.sure < Math.max(900, vision.cost.close * 14)) return true; // one bad look is no proof
+      trusted = trusted.filter(o => o !== k);
+      if (d) Object.assign(d, { palm: h.palm, at: now, times: d.times + 1 }); else doubted.push({ palm: h.palm, at: now, times: 1 });
+      return false;
+    });
+    return kept;
+  }
+  function findHands(aspect, now) {
+    round++;
+    const raws = vision.hands(frame.c), kept = realHands(raws, aspect, now);
+    if (raws.length === 2 && kept.length < 2 && now - letGoAt > 300) { letGoAt = now; vision.letGo(); }
+    return lookCloser(kept, aspect, now);
+  }
+
   // When a hand seems to be missing, look again from closer up: around the hand that was
   // found, or in front of the chest when there was none. That is slow, so it is left out
   // for signs that need no second hand, and every miss makes the next look wait longer.
@@ -286,7 +323,7 @@
     const wait = one ? 90 * 2 ** Math.min(misses + (touch ? 2 : 0), 3) : now < closeUntil ? 90 : Math.min(1000, 350 * 2 ** misses);
     if (now - closeAt < Math.max(wait, vision.cost.close * 3)) return raws;
     closeAt = now;
-    const more = vision.closer(frame.c, one ? { ...one.palm, side: 4.4 * one.size } : { x: matte.box.cx * aspect, y: matte.mouth.y + 0.32, side: 0.9 });
+    const more = realHands(vision.closer(frame.c, one ? { ...one.palm, side: 4.4 * one.size } : { x: matte.box.cx * aspect, y: matte.mouth.y + 0.36, side: 0.9 }), aspect, now);
     if (more.length <= raws.length) { misses++; return raws; }
     misses = 0; closeUntil = now + 1200;
     return more;
@@ -361,6 +398,7 @@
       return announce({ name: `${seal} seal`, kanji: ZODIAC.find(z => z.name === seal).kanji }, sparkRGB(name));
     }
     if (name === 'teleport') { if (to === undefined) to = nextPlace(); if (to === show.place) return say(to ? `<b>You are already there.</b> Pick another place.` : '<b>You are already home.</b> Pick a place to go to.', 3); }
+    world.lips = name === 'fire' ? lips() : null;
     if (!show.cast(name, world, to)) return;
     casted = true;
     if (navigator.vibrate) navigator.vibrate(30);
@@ -368,6 +406,13 @@
     const j = JUTSU[name], look = name === 'sharingan' ? show.acts.sharingan.look : j;
     if (name !== 'rasengan' && name !== 'chidori') announce(look, look.rgb); // those two announce themselves
     say(tap && full.matches ? `<b>${j.short}.</b> The sign for it: ${signOf(j)}.` : j.done, tap ? 4 : 3);
+  }
+  // The outline only gives a rough idea of where a mouth is. One look at the face, once that
+  // model is there, tells how far off it is.
+  function lips() {
+    const m = matte.mouth;
+    try { const at = m && vision.faceModel && vision.eyes(frame.c); if (at) { const x = at.mouth.x * frame.h / frame.w - m.x, y = at.mouth.y - m.y; if (Math.hypot(x * frame.w / frame.h, y) < 0.6 * m.head) return { x, y }; } } catch (e) { console.warn(e); }
+    return { x: 0, y: 0 };
   }
   function arrived(place) {
     visits++;
@@ -425,6 +470,7 @@
     const phone = full.matches, seen = Math.floor(room.known * 10) * 10, palm = Object.values(show.palms).find(p => p.on);
     if (matte.ready && matte.area < 0.015) return say(phone ? '<b>Nobody in view.</b> Point the camera at yourself.' : room.known > 0.97 ? '<b>Got it.</b> The empty room is learned. Come back in.' : '<b>Nobody in view.</b> Good moment to learn the empty room.', 0.6);
     if (palm) return say(JUTSU[palm.kind].done, 1);
+    if (hands.length === 2 && hands.every(h => h.pose === 'two') && !show.busy) return say('<b>Two fingers on each hand.</b> Touch the tips for fire, or cross them for clones.', 0.8);
     if (phone) {
       if (hands.length && !show.busy) return say('<b>I see your hand.</b> Copy a sign and hold it.', 1.2);
       lost = hands.length || show.busy ? 0 : lost + dt;
