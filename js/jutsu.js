@@ -233,7 +233,7 @@
   class Dragon {
     constructor(show, w) {
       const box = w.matte.box;
-      this.t = 0; this.x = clamp(box.cx, 0.3, 0.7); this.R = Math.min(0.47 * show.U, 0.4 * show.W); this.spray = []; this.drops = null; this.top = clamp(box.top, 0.12, 0.4);
+      this.t = 0; this.x = clamp(box.cx, 0.3, 0.7); this.R = Math.min(0.47 * show.U, 0.4 * show.W); this.spray = []; this.drops = null; this.copies = []; this.top = clamp(box.top, 0.12, 0.4);
       show.sound.play('surge'); show.sound.loop('water', { level: 0.6, fade: 0.3 }); show.shake(0.7);
       show.say('ザバァッ', show.clearSpot(this.x), 0.62, 0.13, '#2f9df0', { tilt: -0.1, life: 1.1, wait: 0.15 });
     }
@@ -261,16 +261,30 @@
     }
     burst(show) { const { W, H, U } = show; for (let i = 0; i < 90; i++) { const a = rnd(0, TAU), v = rnd(0.5, 2) * U; this.spray.push({ x: W / 2, y: H / 2, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.4 * U, r: rnd(0.005, 0.024) * U, t: 0, front: true }); } }
 
-    body(x, show, front) {
+    // One picture of the half behind and one of the half in front, for the clones. Theirs come
+    // a little later than yours, and are gone when the wave hits the lens.
+    copy(show, front) {
+      const { W, H } = show, k = 0.6, pad = 0.12, t = this.t - 0.22; if (t < 0.1 || t > 3.3) return null;
+      const d = (this.copies[+front] = this.copies[+front] || { ...makeCanvas(Math.round(W * k * (1 + 2 * pad)), Math.round(H * k * (1 + 2 * pad))), pad, k });
+      if (d.at !== this.t) { d.at = this.t; d.x.setTransform(1, 0, 0, 1, 0, 0); d.x.clearRect(0, 0, d.w, d.h); d.x.setTransform(k, 0, 0, k, pad * W * k, pad * H * k);
+        const e = this.body(d.x, show, front, t), left = e && Math.max(0, Math.floor((e[0] + pad * W) * k)), top = e && Math.max(0, Math.floor((e[1] + pad * H) * k)); // stamp no more than what is painted
+        d.box = e && [left, top, Math.min(d.w, (e[2] + pad * W) * k) - left, Math.min(d.h, (e[3] + pad * H) * k) - top]; if (d.box && (d.box[2] < 1 || d.box[3] < 1)) d.box = null;
+      }
+      return d;
+    }
+    // Paints one half, as it is at the moment `now`. Returns the space it takes: left, top, right, bottom.
+    body(x, show, front, now = this.t) {
       const { U } = show, pts = [], n = 46;
       for (let i = n; i >= 0; i--) { // tail first
-        const p = this.at(this.t - 0.05 - i * 0.03, show), s = 1 - i / n;
+        const p = this.at(now - 0.05 - i * 0.03, show), s = 1 - i / n;
         pts.push([p.x, p.y, U * 0.066 * p.k * Math.min(1, 0.06 + 1.5 * Math.pow(s, 0.8)) * (s > 0.9 ? 1 - 2 * (s - 0.9) : 1), p.z > 0, i]);
       }
-      if (this.t - n * 0.03 < 0.2 && this.t < 0.2) return;
+      if (now - n * 0.03 < 0.2 && now < 0.2) return null;
+      let box = null; const takes = (px, py, r) => { const b = box || [px, py, px, py]; box = [Math.min(b[0], px - r), Math.min(b[1], py - r), Math.max(b[2], px + r), Math.max(b[3], py + r)]; };
       const runs = []; let run = null;
       pts.forEach((p, i) => { if (p[3] === front) { if (!run) runs.push((run = i ? [pts[i - 1]] : [])); run.push(p); } else { if (run) run.push(p); run = null; } });
       for (const r of runs) {
+        for (const p of r) takes(p[0], p[1], p[2] * 2.4 + 0.05 * U);
         const fins = r.filter(p => p[4] % 3 === 0 && p[4] > 2 && p[4] < n - 3);
         for (const [grow, c] of [[0.012 * U, DEEP], [0, SKY]]) for (const p of fins) { // fins along the outer side
           const q = pts[Math.min(n, n - p[4] + 1)], a = Math.atan2(q[1] - p[1], q[0] - p[0]), side = a > -Math.PI / 2 && a < Math.PI / 2 ? -1 : 1, w = p[2];
@@ -279,10 +293,11 @@
         x.fillStyle = DEEP; ribbon(x, r.map(p => [p[0], p[1], p[2] + 0.009 * U]));
         x.fillStyle = BLUE; ribbon(x, r); x.fillStyle = SKY; ribbon(x, r, 0.6, -0.2, -0.26); x.fillStyle = FOAM; ribbon(x, r, 0.13, -0.42, -0.5);
         x.save(); x.lineCap = 'round'; x.strokeStyle = 'rgba(220,247,255,.75)'; // water running along it
-        for (let j = 0; j < 2; j++) { x.lineWidth = U * 0.005; x.setLineDash([U * 0.05, U * 0.07]); x.lineDashOffset = this.t * U * 0.9 + j * 30; path(x, r.map(p => [p[0] + p[2] * (j ? 0.5 : 0.12), p[1] + p[2] * (j ? 0.35 : 0.1)])); x.stroke(); }
+        for (let j = 0; j < 2; j++) { x.lineWidth = U * 0.005; x.setLineDash([U * 0.05, U * 0.07]); x.lineDashOffset = now * U * 0.9 + j * 30; path(x, r.map(p => [p[0] + p[2] * (j ? 0.5 : 0.12), p[1] + p[2] * (j ? 0.35 : 0.1)])); x.stroke(); }
         x.restore();
       }
-      if (this.t > 0.2 && this.t < 3.72) { const p = this.at(this.t, show); if (p.z > 0 === front) { const q = this.at(this.t - 0.05, show), a = this.t > 3.2 ? Math.atan2(p.y - q.y, p.x - q.x) * 0.5 : Math.atan2(p.y - q.y, p.x - q.x), flip = Math.cos(a) < 0 ? -1 : 1, k = U * 0.3 * p.k, go = clamp((this.t - 3.2) / 0.4); x.save(); x.translate(p.x, p.y); x.rotate(a); x.scale(k, k * flip); dragonHead(x, 0.28 + 0.12 * Math.sin(this.t * 5) + 0.45 * go, this.t); x.restore(); } }
+      if (now > 0.2 && now < 3.72) { const p = this.at(now, show); if (p.z > 0 === front) { const q = this.at(now - 0.05, show), a = now > 3.2 ? Math.atan2(p.y - q.y, p.x - q.x) * 0.5 : Math.atan2(p.y - q.y, p.x - q.x), flip = Math.cos(a) < 0 ? -1 : 1, k = U * 0.3 * p.k, go = clamp((now - 3.2) / 0.4); x.save(); x.translate(p.x, p.y); x.rotate(a); x.scale(k, k * flip); dragonHead(x, 0.28 + 0.12 * Math.sin(now * 5) + 0.45 * go, now); x.restore(); takes(p.x, p.y, k * 1.25); } }
+      return box;
     }
     water(x, show, front) { // the flooded floor
       const { W, H, U } = show, { t } = this, up = U * 0.17 * smooth(t / 0.55) * (1 - smooth((t - 4.3) / 1.1)); if (up < 1) return;
@@ -353,6 +368,7 @@
     constructor(show, w) { this.kind = 0; this.life = 11; this.open(show, w); }
     get left() { return clamp(1 - this.t / this.life); }
     get plain() { return true; }
+    get on() { return smooth(this.t / 0.25) * smooth((this.life - this.t) / 0.5); }
     get look() { return EYES[this.kind]; }
     again(show, w) { this.kind = (this.kind + 1) % EYES.length; this.open(show, w); }
     open(show, w) {
@@ -382,7 +398,7 @@
       }
     }
     front(x, show, w) {
-      const { W, H, U } = show, { t } = this, on = smooth(t / 0.25) * smooth((this.life - t) / 0.5);
+      const { W, H, U } = show, { t, on } = this;
       tone(x, W, H, W / 2, H * 0.45, Math.hypot(W, H) * 0.62, this.kind === 2 ? [[0, [255, 255, 255]], [0.55, [222, 206, 250]], [1, [92, 66, 140]]] : [[0, [255, 255, 255]], [0.55, [255, 206, 200]], [1, [126, 26, 38]]], on * (0.85 + 0.15 * Math.sin(t * 5)));
       if (this.eyes && this.seen > 0) this.paint(x, this.eyes, H, on * this.seen, 0.5 + 0.12 * Math.sin(t * 7));
       if (t < this.cut && this.eyes) this.closeUp(x, show, w);
