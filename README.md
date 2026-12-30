@@ -23,7 +23,7 @@ Hold a sign until the ring around your hand is full.
 
 | Jutsu | Sign | What happens |
 |---|---|---|
-| **Shadow clone** 影分身の術 | Cross two fingers of each hand | Six clones of you appear and copy your moves a moment later |
+| **Shadow clone** 影分身の術 | Cross two fingers of each hand | Six clones of you appear and copy your moves a moment later. They cast some jutsu with you, see below |
 | **Great fireball** 豪火球の術 | Two fingers of each hand, leaning in until the tips touch | You breathe fire for as long as you hold the sign, up to seven seconds |
 | **Flying thunder god** 飛雷神の術 | Two fingers up | You vanish, your empty room stays behind, and you land in the next place |
 | **Rasengan** 螺旋丸 | Open palm, either hand | It spins in your hand, and grows if you hold it |
@@ -32,6 +32,10 @@ Hold a sign until the ring around your hand is full.
 | **Nine-tails cloak** 九尾の衣 | Raise a fist | Chakra boils up around you and grows nine tails |
 | **Water dragon** 水龍弾の術 | Three fingers up | The room floods, and a dragon circles you before it crashes into the camera |
 | **Substitution** 変わり身の術 | Thumbs up | You turn out to be a log. Move while it stands there, and you step out of the smoke somewhere else |
+
+**Clones cast with you.** While they are out, cast the fireball, Rasengan, Chidori,
+Sharingan or water dragon, and every clone does the same a moment later. They stay
+until you are done, for 25 seconds at most. The other jutsu are yours alone.
 
 The two signs that take both hands also have a version for one: **two fingers
 held sideways** for the clones, and **one finger up** for the fireball. The old
@@ -94,6 +98,7 @@ device. Seals you trained with the first version of this app are carried over.
   after the start, in the background.
 - **It is slow.** Check that graphics acceleration is on in your browser's
   settings. The app also lowers its picture size by itself when it falls behind.
+  If that is not enough, fewer clones cast with you.
 - **Too much flashing.** Teleports flash and Chidori flickers. Turn on "reduce
   motion" in your system settings to tone them down.
 

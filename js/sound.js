@@ -132,10 +132,10 @@
     clone(kit, t) { S.drum(kit, t, { level: 0.8, pitch: 92 }); S.whoosh(kit, t, { from: 400, to: 1900, dur: 0.24, level: 0.4 }); },
 
     // The fire catches: a deep whoomp with a bright front edge.
-    ignite(kit, t) {
-      S.drum(kit, t, { level: 1, pitch: 52 });
+    ignite(kit, t, { side = 0, level = 1 } = {}) {
+      S.drum(kit, t, { level, pitch: 52 });
       const f = filter(kit, 'lowpass', 300, 0.7); f.frequency.setValueAtTime(260, t); f.frequency.exponentialRampToValueAtTime(5200, t + 0.16); f.frequency.exponentialRampToValueAtTime(420, t + 1.0);
-      const g = gain(kit); chain(noise(kit, t, 1.2), f, g, kit.dry); hit(g.gain, t, 1.05, 0.09, 1.0);
+      const g = gain(kit); chain(noise(kit, t, 1.2), f, g, pan(kit, side), kit.dry); hit(g.gain, t, 1.05 * level, 0.09, 1.0);
     },
 
     // An electric snap; several of these make lightning.

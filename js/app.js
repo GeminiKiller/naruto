@@ -17,7 +17,7 @@
   // how: the sign, as the panels put it. one: the same with one hand, because the other
   // one may be holding the phone. done: what to say once it is cast.
   const JUTSU = {
-    clone: { name: 'Shadow clone', short: 'Clones', kanji: '影分身の術', rgb: '255,122,26', how: 'Cross two fingers of each hand', one: 'two fingers, held sideways', done: '<b>Seven of you.</b> Move, and they follow a moment later.' },
+    clone: { name: 'Shadow clone', short: 'Clones', kanji: '影分身の術', rgb: '255,122,26', how: 'Cross two fingers of each hand', one: 'two fingers, held sideways', done: '<b>Seven of you.</b> Cast a fireball now, and they all join in.' },
     fire: { name: 'Great fireball', short: 'Fireball', kanji: '豪火球の術', rgb: '240,52,43', how: 'Two fingers each hand, tips touch', one: 'one finger up', done: '<b>Hold the sign</b> and the fire keeps burning.' },
     teleport: { name: 'Flying thunder god', short: 'Teleport', kanji: '飛雷神の術', rgb: '255,212,0', how: 'Two fingers up', one: 'two fingers up', done: '<b>Gone.</b> Stay in front of the camera.' },
     rasengan: { name: 'Rasengan', short: 'Rasengan', kanji: '螺旋丸', rgb: '31,164,255', how: 'Open palm', one: 'an open palm', done: '<b>Rasengan.</b> Keep your palm open and it grows.' },
@@ -145,7 +145,8 @@
   }
 
   /* ------------------------------------------------------------------ *
-   *  Picture size. Drops a step when the device cannot keep up.
+   *  Picture size. Drops a step when the device cannot keep up. With the smallest picture,
+   *  fewer clones cast along with you.
    * ------------------------------------------------------------------ */
   const SIZES = [1280, 960, 720, 540];
   let size = 1, slow = 0, crop = { x: 0, y: 0, w: 1280, h: 720 };
@@ -179,7 +180,8 @@
 
   function pace(ms) {
     slow = clamp(slow + (ms > 55 ? 0.05 : -0.04), 0, 1);
-    if (slow === 1 && size < SIZES.length - 1 && !show.trip) { size++; slow = 0; fit(); }
+    if (slow < 1 || show.trip) return;
+    if (size < SIZES.length - 1) { size++; slow = 0; fit(); } else if (show.joined && show.crew) { show.crew -= 2; slow = 0; }
   }
 
   /* ------------------------------------------------------------------ *

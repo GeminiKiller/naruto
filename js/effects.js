@@ -113,17 +113,34 @@
    *  Shadow clones
    * ------------------------------------------------------------------ */
 
-  // The last second of the person, so each clone can lag by a different amount.
+  // The last second of the person, so each clone can lag by a different amount. What you were
+  // casting is kept with every picture. It is drawn once and stamped on each clone that casts
+  // it too, which costs far less than casting it seven times.
   class Memory {
     constructor(slots) { this.slots = slots; this.list = []; this.n = 0; }
-    clear() { this.n = 0; }
+    clear() { this.n = 0; this.coolDown(); }
     push(src, shape) {
       const k = Math.min(1, 960 / Math.max(src.width, src.height)), w = Math.round(src.width * k), h = Math.round(src.height * k), i = this.n % this.slots;
       let s = this.list[i];
       if (!s || s.w !== w || s.h !== h) { s = this.list[i] = makeCanvas(w, h); s.shape = makeCanvas(shape.width >> 2, shape.height >> 2); }
       s.x.globalCompositeOperation = s.shape.x.globalCompositeOperation = 'copy';
       s.x.drawImage(src, 0, 0, w, h); s.shape.x.drawImage(shape, 0, 0, s.shape.w, s.shape.h); this.n++; // the tiny silhouette makes a soft shadow
+      s.x.globalCompositeOperation = 'source-over'; s.orbs = []; s.fire = null;
+      return s;
     }
+    // The flames of this moment. box: the part of the picture they fill, [left, top, right].
+    burn(src, box) {
+      const s = this.back(0); if (!s || s.fire) return;
+      const w = Math.round(src.width * 0.75), h = Math.round(src.height * 0.75);
+      if (!s.flames || s.flames.w !== w || s.flames.h !== h) s.flames = makeCanvas(w, h);
+      const { x } = s.flames; x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0, w, h);
+      if (box[0] < 0 || box[2] > 1) { // where the camera's picture ends, a clone's fire must not
+        const g = x.createLinearGradient(0, 0, w, 0); [[0, 0], [0.09, 1], [0.91, 1], [1, 0]].forEach(([at, a]) => g.addColorStop(at, `rgba(0,0,0,${a})`));
+        x.globalCompositeOperation = 'destination-in'; x.fillStyle = g; x.fillRect(0, 0, w, h);
+      }
+      s.fire = box.map(v => clamp(v));
+    }
+    coolDown() { for (const s of this.list) s.flames = s.fire = null; }
     back(age) {
       const have = Math.min(this.n, this.slots);
       return have ? this.list[(this.n - 1 - Math.min(have - 1, Math.max(0, Math.round(age)))) % this.slots] : null;
@@ -147,15 +164,16 @@
         // Keep the crowd in the picture when you stand off to one side.
         let cx = box.cx + c.x * spread;
         if (cx < -0.08 || cx > 1.08) cx = box.cx - c.x * spread * 0.62;
-        return { ...c, cx, from: box.cx, on: 0.04 + ARRIVE[i] * 0.13, off: this.life + (5 - ARRIVE[i]) * 0.1, here: false, gone: false, sway: rnd(0, TAU) };
+        return { ...c, cx, from: box.cx, near: ARRIVE[i], on: 0.04 + ARRIVE[i] * 0.13, here: false, gone: false, sway: rnd(0, TAU) };
       });
     }
-    end() { if (this.t < this.life) { const d = this.life - this.t; this.list.forEach(c => { c.off -= d; }); this.life = this.t; } }
-    get left() { return clamp(1 - this.t / this.life); }
 
-    update(dt, show) {
+    update(dt, show, w) {
       this.t += dt;
+      // They stay for as long as there is something to cast with you.
+      if (this.t < this.life && (show.joined || w.charge > 0)) this.life = Math.max(this.life, Math.min(this.t + 1.3, 25));
       for (const c of this.list) {
+        c.off = this.life + (5 - c.near) * 0.1;
         const px = c.cx * show.W, py = show.H * (1 - c.up - 0.4 * c.k), s = show.U * c.k;
         if (!c.here && this.t >= c.on) {
           c.here = true; show.poof(px, py, s * 0.52);
@@ -175,18 +193,26 @@
         if (!was) continue;
         const pop = 1 + 0.07 * Math.sin(clamp(age / 0.22) * Math.PI), k = c.k * pop, hip = 0.88;
         const wide = W * k, h = H * k, lift = c.up * H, left = -wide * c.from; // line your body up with the clone's spot
-        const body = ({ c: src }, grow) => {
-          x.drawImage(src, 0, 0, src.width, src.height * hip, left - grow, -grow, wide + grow * 2, h * hip + grow);
+        const body = ({ c: { width: sw, height: sh }, c: src }, grow, [x0, y0, x1] = [0, 0, 1]) => {
+          const at = [sw * x0, sw * (x1 - x0)], to = [left + wide * x0 - grow, wide * (x1 - x0) + grow * 2];
+          x.drawImage(src, at[0], sh * y0, at[1], sh * (hip - y0), to[0], h * y0 - grow, to[1], h * (hip - y0) + grow);
           // The camera cuts you off at its bottom edge. Stretch that last strip
           // down so that raised clones do not float.
-          x.drawImage(src, 0, src.height * hip, src.width, src.height * (1 - hip), left - grow, h * hip - 0.5, wide + grow * 2, h * (1 - hip) + lift + 1);
+          x.drawImage(src, at[0], sh * hip, at[1], sh * (1 - hip), to[0], h * hip - 0.5, to[1], h * (1 - hip) + lift + 1);
         };
+        const joins = c.near < show.crew, dragon = joins && show.acts.dragon;
+        const coil = front => { const d = dragon && dragon.copy(show, front); if (!d || !d.box) return; const [bx, by, bw, bh] = d.box, u = wide / (W * d.k), v = h / (H * d.k); x.drawImage(d.c, bx, by, bw, bh, left - d.pad * wide + bx * u, -d.pad * h + by * v, bw * u, bh * v); };
         x.save();
         x.translate((c.cx + 0.007 * Math.sin(this.t * 1.1 + c.sway)) * W, H - h - lift); if (c.flip) x.scale(-1, 1);
         const a = clamp(age / 0.08) * clamp(end / 0.06);
+        x.globalAlpha = a; coil(false);
         x.globalAlpha = a * 0.4; body(was.shape, 0.012 * U); // shadow on whoever stands behind
         x.globalAlpha = a; body(was, 0);
         x.globalAlpha = a * (1 - c.k) * 0.62; body(was.shape, 0); // further back, a little darker
+        x.globalAlpha = a; coil(true);
+        if (joins) for (const o of was.orbs) show.orb(x, o, left + o.x * wide, o.y * h, o.s * h);
+        if (joins && was.fire) { body(was.flames, 0, was.fire); if (!c.lit) show.sound.play('ignite', { side: (c.cx - 0.5) * 1.7, level: 0.4 * c.k }); }
+        c.lit = !!was.fire;
         x.restore();
       }
       // Your own shadow on the clones behind you.
@@ -399,16 +425,24 @@
       for (const e of this.embers) { e.x += (e.vx + Math.sin(e.t * 7 + e.life * 9) * 0.1 * show.U) * dt; e.y += e.vy * dt; }
       return this.fade < 1;
     }
+    // Where the ball is, in frame heights.
+    ball({ U, H }) {
+      const { t } = this, grow = quick((t - 0.12) / 0.75), k = U / H, beat = 1 + 0.03 * Math.sin(t * 21) + 0.02 * Math.sin(t * 34);
+      return { grow, beat, by: Math.min(this.my + (0.05 + 0.42 * grow) * k, 1.04), r: (0.05 + 0.43 * grow) * k * beat, power: (1 - clamp(this.fade)) * clamp(t / 0.15) };
+    }
+    dim(x, show, share) {
+      const { W, H, U } = show, { beat, by, power } = this.ball(show);
+      tone(x, W, H, this.mx * W, by * H, U * 1.35 * beat, [[0, [255, 205, 150]], [0.5, [236, 128, 86]], [1, [84, 34, 52]]], power * share);
+    }
     draw(x, show) {
-      const { W, H, U } = show, { t } = this, grow = quick((t - 0.12) / 0.75), k = U / H;
-      const beat = 1 + 0.03 * Math.sin(t * 21) + 0.02 * Math.sin(t * 34);
-      const by = Math.min(this.my + (0.05 + 0.42 * grow) * k, 1.04), r = (0.05 + 0.43 * grow) * k * beat;
-      const power = (1 - clamp(this.fade)) * clamp(t / 0.15);
-      tone(x, W, H, this.mx * W, by * H, U * 1.35 * beat, [[0, [255, 205, 150]], [0.5, [236, 128, 86]], [1, [84, 34, 52]]], power);
+      const { W, H, U } = show, { t } = this, { grow, beat, by, r, power } = this.ball(show);
       light(x, this.mx * W, by * H, U * 0.85 * beat, '255,120,40', 0.4 * power);
       const painter = show.painter('fire', FIRE_FRAG), mx = this.mx * W / H;
-      if (painter.gl) x.drawImage(painter.paint(W, H, { uMouth: [mx, this.my], uBall: [mx, by], uAspect: W / H, uR: r, uT: t * 1.15, uFade: this.fade, uGo: clamp(t / 0.1) * (1 - 0.35 * grow), uHead: this.head }), 0, 0, W, H);
-      else for (let i = 0; i < 4; i++) light(x, this.mx * W + Math.sin(t * 9 + i * 2) * r * 0.2 * H, by * H + Math.cos(t * 7 + i) * r * 0.2 * H, r * H * (1.5 - i * 0.3), ['255,60,10', '255,120,20', '255,200,60', '255,250,200'][i], power);
+      if (painter.gl) {
+        const flames = painter.paint(W, H, { uMouth: [mx, this.my], uBall: [mx, by], uAspect: W / H, uR: r, uT: t * 1.15, uFade: this.fade, uGo: clamp(t / 0.1) * (1 - 0.35 * grow), uHead: this.head });
+        x.drawImage(flames, 0, 0, W, H);
+        if (show.clones && show.crew) { const far = 1.65 * r, side = far * H / W; show.memory.burn(flames, [this.mx - side, Math.min(by - far, this.my - 0.05), this.mx + side]); }
+      } else for (let i = 0; i < 4; i++) light(x, this.mx * W + Math.sin(t * 9 + i * 2) * r * 0.2 * H, by * H + Math.cos(t * 7 + i) * r * 0.2 * H, r * H * (1.5 - i * 0.3), ['255,60,10', '255,120,20', '255,200,60', '255,250,200'][i], power);
       x.save(); x.globalCompositeOperation = 'lighter'; x.lineCap = 'round';
       for (const e of this.embers) { x.globalAlpha = clamp((e.life - e.t) * 3); x.strokeStyle = e.t < e.life * 0.5 ? '#ffd27a' : '#ff6a2a'; x.lineWidth = e.s; x.beginPath(); x.moveTo(e.x, e.y); x.lineTo(e.x - e.vx * 0.03, e.y - e.vy * 0.03); x.stroke(); }
       x.restore();
@@ -444,6 +478,12 @@
     rasengan: { cry: 'ギュルル', ink: '#1fa4ff', way: 1, dim: [[0, [225, 240, 255]], [0.45, [160, 190, 235]], [1, [88, 104, 160]]] },
     chidori: { cry: 'チチチチ', ink: '#6a5cff', way: -1, dim: [[0, [220, 226, 255]], [0.4, [140, 150, 225]], [1, [70, 72, 140]]] }
   };
+  // The deep blue heart of a Rasengan, so that it stands out against a bright wall.
+  function heart(x, px, py, r) {
+    if (r <= 0) return;
+    const g = x.createRadialGradient(px, py, 0, px, py, r); g.addColorStop(0, 'rgba(18,92,220,.9)'); g.addColorStop(0.75, 'rgba(14,74,205,.8)'); g.addColorStop(1, 'rgba(14,74,205,0)');
+    x.fillStyle = g; x.beginPath(); x.arc(px, py, r, 0, TAU); x.fill();
+  }
   class Palm {
     constructor(show, side) { Object.assign(this, { show, side, kind: 'rasengan', power: 0, open: 0, forced: 0, big: 0, x: 0, y: 0, s: 0.1 }); }
     get on() { return this.power > 0.02; }
@@ -476,19 +516,21 @@
 
     draw(x, show) {
       if (!this.on) return;
-      const { H, U } = show, p = smooth(this.power), s = this.s * H, t = show.time;
+      this.big = this.same || this.kind !== 'rasengan' ? 0 : clamp((this.held - 2.6) / 0.35); // keep holding and it opens into the great form
+      this.paint(x, show, this.x, this.y, this.s * show.H, show.U, smooth(this.power));
+    }
+    // s: the size of the hand and U: the short side of the picture, both in pixels. p: 0..1.
+    paint(x, show, px, py, s, U, p) {
+      const t = show.time;
       x.save();
       if (this.kind === 'rasengan') {
-        this.big = this.same ? 0 : clamp((this.held - 2.6) / 0.35); // keep holding and it opens into the great form
         const d = s * 1.75 * p, big = quick(this.big);
-        light(x, this.x, this.y, U * (0.42 + 0.35 * big) * p, '60,165,255', 0.55);
-        // A deep blue heart, so the ball stands out against a bright wall.
-        const g = x.createRadialGradient(this.x, this.y, 0, this.x, this.y, d * 0.6); g.addColorStop(0, 'rgba(18,92,220,.9)'); g.addColorStop(0.75, 'rgba(14,74,205,.8)'); g.addColorStop(1, 'rgba(14,74,205,0)');
-        x.fillStyle = g; x.beginPath(); x.arc(this.x, this.y, d * 0.6, 0, TAU); x.fill();
+        light(x, px, py, U * (0.42 + 0.35 * big) * p, '60,165,255', 0.55);
+        heart(x, px, py, d * 0.6);
         const img = this.big > 0 ? this.clip.crop(3.45, 5.95, 0.05, 0.12, 0.87, 0.8) : this.clip.crop(0.45, 3.15, 0.319, 0.179, 0.34, 0.604);
         x.globalCompositeOperation = 'screen';
-        if (img) { const w = this.big > 0 ? s * (3 + 3.4 * big) * p : d * 3.89, h = w * img.height / img.width; x.drawImage(img, this.x - w * (this.big > 0 ? 0.497 : 0.5), this.y - h * (this.big > 0 ? 0.45 : 0.5), w, h); }
-        x.globalCompositeOperation = 'lighter'; x.lineCap = 'round'; x.translate(this.x, this.y);
+        if (img) { const w = this.big > 0 ? s * (3 + 3.4 * big) * p : d * 3.89, h = w * img.height / img.width; x.drawImage(img, px - w * (this.big > 0 ? 0.497 : 0.5), py - h * (this.big > 0 ? 0.45 : 0.5), w, h); }
+        x.globalCompositeOperation = 'lighter'; x.lineCap = 'round'; x.translate(px, py);
         for (let i = 0; i < 16; i++) { // threads of wind winding around the sphere, each one tapering off
           x.save(); x.rotate(i * 2.4 + t * 0.8); x.scale(1, 0.25 + 0.7 * hash(i));
           const a = t * (15 + 9 * hash(i + 2)) + i * 2, q = d * (0.16 + 0.36 * hash(i + 4)), v = 0.5 + 0.5 * hash(i + 9);
@@ -497,10 +539,10 @@
         }
         light(x, 0, 0, d * 0.34, '255,255,255', 0.85);
       } else {
-        light(x, this.x, this.y, U * 0.62 * p * (show.calm ? 1 : rnd(0.85, 1.1)), '90,130,255', show.calm ? 0.5 : 0.6 * rnd(0.7, 1)); light(x, this.x, this.y, s * 1.1 * p, '225,235,255', 0.9);
+        light(x, px, py, U * 0.62 * p * (show.calm ? 1 : rnd(0.85, 1.1)), '90,130,255', show.calm ? 0.5 : 0.6 * rnd(0.7, 1)); light(x, px, py, s * 1.1 * p, '225,235,255', 0.9);
         const img = this.clip.crop(0.12, 2.9, 0.2, 0.094, 0.6, 0.8), w = s * 7.6 * p, h = w * 0.75;
-        x.globalCompositeOperation = 'screen'; if (img) x.drawImage(img, this.x - w / 2, this.y - h / 2, w, h);
-        for (let i = 0; i < 3; i++) { const a = hash(Math.floor(t * 22) * 3.7 + i) * TAU, l = s * (1.3 + 2.2 * hash(Math.floor(t * 22) + i * 5.1)) * p; bolt(x, this.x, this.y, this.x + Math.cos(a) * l, this.y + Math.sin(a) * l, U * 0.0022, '110,150,255', 0.24); }
+        x.globalCompositeOperation = 'screen'; if (img) x.drawImage(img, px - w / 2, py - h / 2, w, h);
+        for (let i = 0; i < 3; i++) { const a = hash(Math.floor(t * 22) * 3.7 + i) * TAU, l = s * (1.3 + 2.2 * hash(Math.floor(t * 22) + i * 5.1)) * p; bolt(x, px, py, px + Math.cos(a) * l, py + Math.sin(a) * l, U * 0.0022, '110,150,255', 0.24); }
       }
       x.restore();
     }
@@ -519,9 +561,10 @@
       this.clips = { rasengan: new Clip('assets/naruto.mp4'), chidori: new Clip('assets/sasuke.mp4') };
       this.palms = { R: new Palm(this, 'R'), L: new Palm(this, 'L') };
       this.painters = {}; this.painter('fire', FIRE_FRAG); for (const act of Object.values(NJ.jutsu)) if (act.warm) act.warm(this);
+      this.crew = 6; this.stamps = {}; // how many clones cast with you; fewer on a device that falls behind
       this.acts = {}; this.floor = 1; // how far down the picture can be seen; a phone has its buttons below that
       this.scene = null; this.time = 0; this.view = 0; this.smoke = []; this.words = [];
-      this.clones = this.fire = this.trip = this.burst = null; this.jolt = 0; this.white = null; this.rays = null;
+      this.clones = this.fire = this.trip = this.burst = null; this.jolt = this.along = 0; this.white = null; this.rays = null;
       this.resize(1280, 720);
     }
     resize(W, H) {
@@ -556,6 +599,8 @@
     get look() { const s = this.trip ? this.trip.scene : this.scene; return s ? s.place.look : NJ.cutout.NATURAL; }
     get place() { return this.trip ? (this.trip.to ? this.trip.to.place : null) : this.scene ? this.scene.place : null; }
     get list() { return Object.values(this.acts); }
+    // Is there something the clones cast with you?
+    get joined() { const { R, L } = this.palms, { sharingan, dragon } = this.acts; return !!(this.clones && (this.fire || R.on || L.on || sharingan || (dragon && dragon.t < 3.7))); }
     get busy() { return !!(this.clones || this.trip || this.fire || this.burst || this.list.length || this.palms.R.on || this.palms.L.on); }
     get hidden() { return this.list.some(a => a.hides); }
     get wantsEyes() { return !!this.acts.sharingan; }
@@ -572,10 +617,10 @@
     // Starts a jutsu. to: a place (or null for home) when teleporting.
     cast(name, w, to) {
       if (this.trip || this.hidden) return false;
-      if (name === 'clone') { this.clones = new Clones(this, w); this.sound.play('clone'); this.focus(w.matte.box.cx, 0.45, 0.45, INK); this.shake(0.35); return true; }
+      if (name === 'clone') { if (!this.clones) this.memory.clear(); this.clones = new Clones(this, w); this.sound.play('clone'); this.focus(w.matte.box.cx, 0.45, 0.45, INK); this.shake(0.35); return true; }
       if (name === 'fire') { this.fire = new Fire(this, w); return true; }
       if (name === 'teleport') {
-        if (this.clones) this.clones = null;
+        if (this.clones) { this.clones = null; this.memory.clear(); }
         if (this.fire) { this.sound.stop('fire', 0.2); this.fire = null; }
         this.list.forEach(a => a.end && a.end(this)); this.acts = {};
         this.trip = new Trip(this, w, to ? new NJ.places.Scene(to, this.W, this.H) : null); return true;
@@ -601,7 +646,10 @@
     step(dt, w) {
       const { x, W, H, U } = this; this.time += dt;
       const box = w.matte.box; if (box) this.view += ((box.cx - 0.5) * 2 - this.view) * (1 - Math.exp(-dt / 0.35));
-      if (w.fresh && w.person && !(this.trip && this.trip.t >= this.trip.gone && this.trip.t < this.trip.cut)) this.memory.push(w.person, w.matte.canvas);
+      if (w.fresh && w.person && !(this.trip && this.trip.t >= this.trip.gone && this.trip.t < this.trip.cut)) {
+        const now = this.memory.push(w.person, w.matte.canvas), { sharingan } = this.acts;
+        if (this.clones && sharingan && w.eyes) sharingan.paint(now.x, w.eyes, now.h, sharingan.on, 0.9);
+      }
 
       x.save();
       if (this.jolt > 0) { const j = this.jolt * this.jolt * U * 0.022; x.translate(rnd(-j, j), rnd(-j, j)); x.rotate(rnd(-1, 1) * 0.006 * this.jolt); this.jolt = Math.max(0, this.jolt - dt * 2.4); }
@@ -613,17 +661,21 @@
       else {
         this.backdrop(x, this.scene, w, hidden);
         for (const a of acts) if (a.back) a.back(x, this, w);
-        if (this.clones) { if (this.clones.update(dt, this)) this.clones.draw(x, this, w); else this.clones = null; }
+        // With so many lights the dark goes behind the crowd, and only a little of it on top.
+        this.along += ((this.joined && this.crew ? 1 : 0) - this.along) * (1 - Math.exp(-dt / 0.12));
+        if (this.clones) { if (this.along > 0.01) this.dim(x, 0.8 * this.along); if (this.clones.update(dt, this, w)) this.clones.draw(x, this, w); else { this.clones = null; this.memory.coolDown(); } }
         if (this.layered && !hidden && w.person) x.drawImage(w.person, 0, 0, W, H);
         if (this.scene) this.scene.over(x, this.time, this.view);
         for (const a of acts) if (a.front) a.front(x, this, w);
       }
 
       this.drawSmoke(x, dt);
-      if (this.fire) { if (this.fire.update(dt, this, w)) this.fire.draw(x, this); else this.fire = null; }
+      const dark = 1 - 0.65 * this.along;
+      if (this.fire) { if (this.fire.update(dt, this, w)) { this.fire.dim(x, this, dark); this.fire.draw(x, this); } else this.fire = null; }
       const { R, L } = this.palms, both = R.on && L.on ? 0.6 : 1, busy = this.trip || hidden;
       R.update(dt, busy ? null : w.palms.R, this, w); L.update(dt, busy ? null : w.palms.L, this, w);
-      R.dim(x, this, both); L.dim(x, this, both); R.draw(x, this); L.draw(x, this);
+      R.dim(x, this, both * dark); L.dim(x, this, both * dark); R.draw(x, this); L.draw(x, this);
+      if (this.clones) { const now = this.memory.back(0); if (now && !now.orbs.length) now.orbs = [R, L].filter(p => p.on).map(p => ({ kind: p.kind, x: p.x / W, y: p.y / H, s: p.s, p: smooth(p.power) })); }
       if (this.burst) this.drawBurst(x, dt);
       if (w.charge > 0.02 && w.at) this.drawCharge(x, w);
 
@@ -631,6 +683,21 @@
       this.words = this.words.filter(l => l.draw(x, dt));
       x.restore();
       if (this.white) { const f = this.white; f.t += dt; const a = f.a * Math.pow(clamp(1 - f.t / 0.3), 2); if (a <= 0.01) this.white = null; else { x.fillStyle = `rgba(${f.rgb},${a})`; x.fillRect(0, 0, W, H); } }
+    }
+
+    // The light of what you cast, on everything drawn so far.
+    dim(x, share) { const { R, L } = this.palms, both = R.on && L.on ? 0.6 : 1; if (this.fire) this.fire.dim(x, this, share); R.dim(x, this, both * share); L.dim(x, this, both * share); }
+
+    // A palm power in the hand of a clone. One picture of it, black where there is no light,
+    // is painted per frame and serves them all.
+    orb(x, { kind, p }, px, py, s) {
+      const D = 384, reach = 4.1, from = Object.values(this.palms).find(q => q.on && q.kind === kind), st = (this.stamps[kind] = this.stamps[kind] || makeCanvas(D, D)), r = reach * s * p;
+      if (from && st.at !== this.time) {
+        st.at = this.time; st.x.globalCompositeOperation = 'source-over'; st.x.fillStyle = '#000'; st.x.fillRect(0, 0, D, D);
+        const hand = D / 2 / reach; from.paint(st.x, this, D / 2, D / 2, hand, hand / 0.16, 1);
+      }
+      x.save(); if (kind === 'rasengan') heart(x, px, py, s * 1.05 * p);
+      x.globalCompositeOperation = 'screen'; x.drawImage(st.c, px - r, py - r, 2 * r, 2 * r); x.restore();
     }
 
     drawSmoke(x, dt) {
